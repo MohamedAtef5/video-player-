@@ -3,7 +3,6 @@ name: Build APK
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -22,12 +21,18 @@ jobs:
       - name: Build debug APK
         run: |
           if [ -x ./gradlew ]; then chmod +x ./gradlew; ./gradlew assembleDebug --no-daemon; else gradle assembleDebug --no-daemon; fi
+      - name: Show APKs
+        run: find . -name "*.apk" -print
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: '*/build/outputs/apk/debug/.apk'
+          path: '**/*.apk'
+          if-no-files-found: error
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: '*/build/outputs/apk/debug/.apk'
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: '**/*.apk'
+
+بعد الـcommit، افتح تاب Releases في الريبو هتلاقي Build رقم كذا ومعه الـAPK. اللينك ده اللي تبعته لأي حد.
