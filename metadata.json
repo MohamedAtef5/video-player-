@@ -1,0 +1,6 @@
+{
+  "name": "Reel",
+  "description": "Personal offline video library and player for movies and TV series stored on your device.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
