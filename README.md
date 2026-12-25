@@ -38,13 +38,9 @@ It is offline by design. No accounts, no ads, no analytics, and no internet perm
 - A Favorites tab: heart a video from its card, the long-press menu or the player, then find it in one place.
 - Continue watching row, search and sorting.
 
-## Screenshots
-
-<!-- Replace these placeholders with real screenshots and delete this comment. -->
-
 | Home | Series | Player | Favorites |
 | --- | --- | --- | --- |
-| _add screenshot_ | _add screenshot_ | _add screenshot_ | _add screenshot_ |
+| <img src="docs/screenshots/home.png" width="200" alt="Library"> | <img src="docs/screenshots/series.png" width="200" alt="Series"> | <img src="docs/screenshots/player.png" width="200" alt="Player"> | <img src="docs/screenshots/favorites.png" width="200" alt="Favorites"> |
 
 Portrait screens look best at 1080x2400; the full-screen player at 2400x1080.
 
