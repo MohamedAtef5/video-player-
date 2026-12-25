@@ -19,10 +19,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +61,9 @@ fun VideoThumbnail(
     isWatched: Boolean,
     badgeText: String? = null,
     contentDescription: String,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    favoriteTestTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -134,12 +140,39 @@ fun VideoThumbnail(
                 }
             }
 
-            // Top-right watched check badge
+            // Top-right favorite heart toggle (48dp touch target, consumes tap without opening video)
+            if (onToggleFavorite != null) {
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .then(if (favoriteTestTag != null) Modifier.testTag(favoriteTestTag) else Modifier),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f)),
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = stringResource(
+                                if (isFavorite) R.string.cd_remove_favorite else R.string.cd_add_favorite
+                            ),
+                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            // Bottom-left watched check badge (kept clear of heart button in top-right)
             if (isWatched) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.BottomStart)
                         .padding(6.dp)
                         .size(22.dp)
                         .clip(CircleShape)
@@ -173,12 +206,16 @@ fun VideoThumbnail(
             }
         }
 
-        // Thin progress bar directly under thumbnail showing exact percentage watched
-        if (progressFraction > 0.005f) {
-            Spacer(modifier = Modifier.height(4.dp))
+        // Thin progress bar directly under every thumbnail showing exact percentage watched
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)),
@@ -191,6 +228,16 @@ fun VideoThumbnail(
                         .background(MaterialTheme.colorScheme.primary),
                 )
             }
+            Text(
+                text = FormatUtils.formatPercent(progressFraction.coerceIn(0f, 1f)),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (progressFraction > 0.005f) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
@@ -201,6 +248,8 @@ fun MovieGridCard(
     video: VideoItem,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onToggleFavorite: (() -> Unit)? = null,
+    favoriteTestTag: String? = "favorite_toggle_${video.id}",
     modifier: Modifier = Modifier,
 ) {
     val resBadge = remember(video.width, video.height) {
@@ -238,6 +287,9 @@ fun MovieGridCard(
             isWatched = video.isWatched,
             badgeText = resBadge,
             contentDescription = video.title,
+            isFavorite = video.isFavorite,
+            onToggleFavorite = onToggleFavorite,
+            favoriteTestTag = favoriteTestTag,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -312,17 +364,19 @@ fun ContinueWatchingCard(
     video: VideoItem,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onToggleFavorite: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val label = remember(video) {
-        if (video.isEpisode && video.seriesName != null) {
-            "${video.seriesName} • S${video.seasonNumber ?: 1}E${video.episodeNumber ?: 1}"
-        } else {
-            video.title
+    val label = video.title
+    val timeLeft = remember(video.positionMs, video.durationMs, video.seriesName, video.folderName) {
+        buildString {
+            append(FormatUtils.formatTimeLeft(video.positionMs, video.durationMs))
+            val contextLabel = video.seriesName?.takeIf { it.isNotBlank() } ?: video.folderName
+            if (contextLabel.isNotBlank()) {
+                append(" • ")
+                append(contextLabel)
+            }
         }
-    }
-    val timeLeft = remember(video.positionMs, video.durationMs) {
-        FormatUtils.formatTimeLeft(video.positionMs, video.durationMs)
     }
 
     Column(
@@ -343,6 +397,9 @@ fun ContinueWatchingCard(
                 isWatched = false,
                 badgeText = FormatUtils.formatPercent(video.progressFraction),
                 contentDescription = label,
+                isFavorite = video.isFavorite,
+                onToggleFavorite = onToggleFavorite,
+                favoriteTestTag = "continue_favorite_toggle_${video.id}",
             )
             Box(
                 contentAlignment = Alignment.Center,
@@ -435,7 +492,45 @@ fun FolderGridCard(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        val folderProgress = remember(folder.videos) {
+            val totalDur = folder.videos.sumOf { it.durationMs }
+            if (totalDur > 0L) {
+                (folder.videos.sumOf { if (it.isWatched) it.durationMs else it.positionMs.coerceAtMost(it.durationMs) }.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
+            } else if (folder.videos.isNotEmpty()) {
+                folder.videos.count { it.isWatched }.toFloat() / folder.videos.size.toFloat()
+            } else {
+                0f
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(folderProgress)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+            Text(
+                text = FormatUtils.formatPercent(folderProgress),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (folderProgress > 0.005f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = folder.folderName,
             style = MaterialTheme.typography.titleSmall,

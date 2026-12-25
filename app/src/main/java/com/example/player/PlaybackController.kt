@@ -362,9 +362,10 @@ class PlaybackController(
 
     fun pause() {
         if (isPlayerReleased) return
-        if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
-        }
+        cancelCountdown()
+        exoPlayer.playWhenReady = false
+        exoPlayer.pause()
+        savedStateHandle[KEY_WAS_PLAYING] = false
         saveCurrentPositionNow()
     }
 

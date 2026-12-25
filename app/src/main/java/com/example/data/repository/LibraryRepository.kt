@@ -1,32 +1,30 @@
 package com.example.data.repository
 
 import com.example.data.local.CineVaultDao
+import com.example.data.local.FavoriteEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SeriesOverrideEntity
 import com.example.data.local.VideoEntity
 import com.example.data.local.VideoOverrideEntity
 import com.example.data.local.WatchProgressEntity
-import com.example.data.parser.EpisodeParser
-import com.example.data.scanner.FolderTreeScanner
 import com.example.data.scanner.MediaStoreScanner
 import com.example.data.scanner.ScanDiagnostics
+import com.example.data.scanner.ScanOutcome
 import com.example.data.scanner.ScanProgress
+import com.example.data.scanner.stripFileExtension
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class LibraryRepository(
     private val dao: CineVaultDao,
     private val scanner: MediaStoreScanner,
-    private val folderScanner: FolderTreeScanner,
     private val preferences: PreferencesRepository,
     private val previousCrashReport: String? = null,
 ) {
@@ -48,6 +46,13 @@ class LibraryRepository(
 
     companion object {
         const val WATCHED_THRESHOLD = 0.90f
+
+        internal fun normalizeSeriesKey(raw: String): String {
+            return raw.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .ifBlank { "series" }
+        }
     }
 
     val libraryFlow: Flow<LibrarySnapshot> = combine(
@@ -55,16 +60,14 @@ class LibraryRepository(
         dao.observeVideoOverrides(),
         dao.observeSeriesOverrides(),
         dao.observeWatchProgress(),
-        preferences.settings,
-    ) { videos, videoOverrides, seriesOverrides, progressList, settings ->
+        dao.observeFavorites(),
+    ) { videos, videoOverrides, seriesOverrides, progressList, favorites ->
         buildSnapshot(
             videos = videos,
             videoOverrides = videoOverrides,
             seriesOverrides = seriesOverrides,
             progressList = progressList,
-            hideHiddenFolders = settings.hideHiddenFolders,
-            skipShortVideos = settings.skipShortVideos,
-            skipPendingItems = settings.skipPendingItems,
+            favorites = favorites,
         )
     }.flowOn(Dispatchers.Default)
 
@@ -79,6 +82,7 @@ class LibraryRepository(
             runtimeMinSdk = fresh.runtimeMinSdk,
             deviceApiLevel = fresh.deviceApiLevel,
             deviceRelease = fresh.deviceRelease,
+            accessState = fresh.accessState,
             declaredPermissions = fresh.declaredPermissions,
             readMediaVideoState = fresh.readMediaVideoState,
             readExternalStorageState = fresh.readExternalStorageState,
@@ -108,33 +112,13 @@ class LibraryRepository(
                 allExceptions.add(previousCrashReport)
             }
 
-            val linkedFolders = runCatching {
-                preferences.settings.first().linkedFolderUris
-            }.onFailure { e ->
-                allExceptions.add("Preferences read failed: ${e.javaClass.simpleName}: ${e.message}")
-            }.getOrDefault(emptyList())
-
-            // 1. Scan linked folders (needs NO media permission at all!)
-            val folderOutcome = if (linkedFolders.isNotEmpty()) {
-                try {
-                    folderScanner.scanFolders(linkedFolders)
-                } catch (e: Exception) {
-                    com.example.data.scanner.FolderScanOutcome(
-                        emptyList(),
-                        listOf("Folder scan crashed: ${e.javaClass.simpleName}: ${e.message}"),
-                    )
-                }
-            } else {
-                com.example.data.scanner.FolderScanOutcome(emptyList(), emptyList())
-            }
-            allExceptions.addAll(folderOutcome.exceptions)
+            // Ensure any legacy SAF folder-picker rows are cleared (MediaStore-only library)
             runCatching {
-                dao.replaceVideosForSource(VideoEntity.SOURCE_FOLDER, folderOutcome.videos)
+                dao.replaceVideosForSource(VideoEntity.SOURCE_FOLDER, emptyList())
             }.onFailure { e ->
-                allExceptions.add("Saving folder videos failed: ${e.javaClass.simpleName}: ${e.message}")
+                allExceptions.add("Clearing legacy folder entries failed: ${e.javaClass.simpleName}: ${e.message}")
             }
 
-            // 2. Scan MediaStore if permitted (or record real header & exception if not)
             val mediaOutcome = if (hasMediaPermission) {
                 try {
                     val res = scanner.scanVideosWithDiagnostics(onProgress)
@@ -154,14 +138,14 @@ class LibraryRepository(
                     onProgress(
                         ScanProgress(
                             isScanning = false,
-                            scannedCount = folderOutcome.videos.size,
-                            totalCount = folderOutcome.videos.size,
+                            scannedCount = 0,
+                            totalCount = 0,
                             lastRawRowCount = 0,
                             lastScanVolumeCount = 0,
                             hasCompletedInitialScan = true,
                         )
                     )
-                    com.example.data.scanner.ScanOutcome(
+                    ScanOutcome(
                         videos = emptyList(),
                         diagnostics = scanner.buildDiagnosticsHeader().copy(
                             lastScanTimestampMs = System.currentTimeMillis(),
@@ -172,14 +156,14 @@ class LibraryRepository(
                 onProgress(
                     ScanProgress(
                         isScanning = false,
-                        scannedCount = folderOutcome.videos.size,
-                        totalCount = folderOutcome.videos.size,
+                        scannedCount = 0,
+                        totalCount = 0,
                         lastRawRowCount = 0,
                         lastScanVolumeCount = 0,
                         hasCompletedInitialScan = true,
                     )
                 )
-                com.example.data.scanner.ScanOutcome(
+                ScanOutcome(
                     videos = emptyList(),
                     diagnostics = scanner.buildDiagnosticsHeader().copy(
                         lastScanTimestampMs = System.currentTimeMillis(),
@@ -188,57 +172,11 @@ class LibraryRepository(
             }
 
             _diagnostics.value = mediaOutcome.diagnostics.copy(
-                folderVideosCount = folderOutcome.videos.size,
-                linkedFoldersCount = linkedFolders.size,
                 exceptions = allExceptions,
                 lastException = allExceptions.lastOrNull(),
             )
         } finally {
             scanMutex.unlock()
-        }
-    }
-
-    suspend fun rescanFoldersOnly(onProgress: (ScanProgress) -> Unit) = withContext(Dispatchers.IO) {
-        scanMutex.withLock {
-            val current = _diagnostics.value
-            val extraExceptions = mutableListOf<String>()
-            val linkedFolders = runCatching {
-                preferences.settings.first().linkedFolderUris
-            }.onFailure { e ->
-                extraExceptions.add("Preferences read failed: ${e.javaClass.simpleName}: ${e.message}")
-            }.getOrDefault(emptyList())
-
-            val outcome = try {
-                folderScanner.scanFolders(linkedFolders)
-            } catch (e: Exception) {
-                com.example.data.scanner.FolderScanOutcome(
-                    emptyList(),
-                    listOf("Folder scan crashed: ${e.javaClass.simpleName}: ${e.message}"),
-                )
-            }
-            runCatching {
-                dao.replaceVideosForSource(VideoEntity.SOURCE_FOLDER, outcome.videos)
-            }.onFailure { e ->
-                extraExceptions.add("Saving folder videos failed: ${e.javaClass.simpleName}: ${e.message}")
-            }
-            val mergedExceptions = (current.exceptions + outcome.exceptions + extraExceptions).distinct()
-            _diagnostics.value = current.copy(
-                folderVideosCount = outcome.videos.size,
-                linkedFoldersCount = linkedFolders.size,
-                exceptions = mergedExceptions,
-                lastException = mergedExceptions.lastOrNull(),
-                lastScanTimestampMs = System.currentTimeMillis(),
-            )
-            onProgress(
-                ScanProgress(
-                    isScanning = false,
-                    scannedCount = outcome.videos.size,
-                    totalCount = outcome.videos.size,
-                    lastRawRowCount = maxOf(current.rawVolumeExternalCount ?: 0, outcome.videos.size),
-                    lastScanVolumeCount = current.externalVolumeNames.size.coerceAtLeast(1),
-                    hasCompletedInitialScan = true,
-                )
-            )
         }
     }
 
@@ -294,6 +232,14 @@ class LibraryRepository(
         dao.clearAllProgress()
     }
 
+    suspend fun toggleFavorite(contentUri: String): Boolean = withContext(Dispatchers.IO) {
+        dao.toggleFavorite(contentUri)
+    }
+
+    suspend fun removeFavorite(contentUri: String) = withContext(Dispatchers.IO) {
+        dao.deleteFavorite(contentUri)
+    }
+
     // Manual Overrides (survive rescans!)
 
     suspend fun assignVideoToSeries(
@@ -304,7 +250,7 @@ class LibraryRepository(
     ) = withContext(Dispatchers.IO) {
         val cleaned = seriesName.trim()
         if (cleaned.isEmpty()) return@withContext
-        val key = EpisodeParser.normalizeKey(cleaned)
+        val key = "manual::${normalizeSeriesKey(cleaned)}"
         dao.upsertVideoOverride(
             VideoOverrideEntity(
                 videoId = videoId,
@@ -342,7 +288,6 @@ class LibraryRepository(
                 splitAsMovies = false,
             )
         )
-        // Also update any video overrides pointing directly to this series key
         val videoOverrides = dao.getVideoOverridesForSeries(seriesKey)
         if (videoOverrides.isNotEmpty()) {
             dao.upsertVideoOverrides(
@@ -361,7 +306,6 @@ class LibraryRepository(
                 splitAsMovies = false,
             )
         )
-        // Flatten any chains targeting sourceKey
         val indirect = dao.getSeriesOverridesTargeting(sourceKey)
         indirect.forEach { child ->
             dao.upsertSeriesOverride(
@@ -394,241 +338,261 @@ class LibraryRepository(
         dao.upsertVideoOverrides(overrides)
     }
 
-    private fun buildSnapshot(
+    internal fun buildSnapshot(
         videos: List<VideoEntity>,
         videoOverrides: List<VideoOverrideEntity>,
         seriesOverrides: List<SeriesOverrideEntity>,
         progressList: List<WatchProgressEntity>,
-        hideHiddenFolders: Boolean,
-        skipShortVideos: Boolean,
-        skipPendingItems: Boolean,
+        favorites: List<FavoriteEntity> = emptyList(),
     ): LibrarySnapshot {
-        if (videos.isEmpty()) {
-            return LibrarySnapshot(rawTotalVideosCount = 0)
-        }
-        // Merge both sources de-duplicated by URI (and name+size fallback), with FOLDER taking priority!
-        val folderVideos = videos.filter { it.source == VideoEntity.SOURCE_FOLDER }
-        val mediaStoreVideos = videos.filter { it.source != VideoEntity.SOURCE_FOLDER }
-        val merged = linkedMapOf<String, VideoEntity>()
-        val seenNameSize = mutableSetOf<String>()
-        for (fv in folderVideos) {
-            merged[fv.contentUri] = fv
-            if (fv.sizeBytes > 0L) {
-                seenNameSize.add("${fv.displayName.lowercase()}|${fv.sizeBytes}")
-            }
-        }
-        for (mv in mediaStoreVideos) {
-            val sig = "${mv.displayName.lowercase()}|${mv.sizeBytes}"
-            if (!merged.containsKey(mv.contentUri) && !(mv.sizeBytes > 0L && sig in seenNameSize)) {
-                merged[mv.contentUri] = mv
-            }
-        }
-        val dedupedVideos = merged.values.toList()
+        val favoriteMap = favorites.associateBy { it.contentUri }
+        val favoriteUriSet = favoriteMap.keys.toSet()
 
-        val visibleVideos = dedupedVideos.filter { entity ->
-            if (hideHiddenFolders && entity.isHiddenFolder) return@filter false
-            if (skipShortVideos && entity.durationMs in 1L until MediaStoreScanner.SHORT_VIDEO_THRESHOLD_MS) return@filter false
-            if (skipPendingItems && entity.isPending) return@filter false
-            true
+        // Strictly MediaStore-only: ignore any legacy SOURCE_FOLDER rows if present
+        val mediaStoreVideos = videos.filter { it.source != VideoEntity.SOURCE_FOLDER }
+        if (mediaStoreVideos.isEmpty()) {
+            return LibrarySnapshot(
+                favoriteUris = favoriteUriSet,
+                rawTotalVideosCount = 0,
+            )
         }
+
+        // De-duplicate strictly by contentUri without hiding any distinct video by duration, size, folder, name, or date
+        val dedupedVideos = linkedMapOf<String, VideoEntity>().apply {
+            for (mv in mediaStoreVideos) {
+                putIfAbsent(mv.contentUri, mv)
+            }
+        }.values.toList()
+
         val vOverrideMap = videoOverrides.associateBy { it.videoId }
         val sOverrideMap = seriesOverrides.associateBy { it.sourceSeriesKey }
         val progressMap = progressList.associateBy { it.videoId }
 
-        val resolvedVideos = visibleVideos.map { entity ->
+        fun folderKeyFor(entity: VideoEntity): String {
+            val path = entity.relativePath.ifBlank { entity.folderName }.ifBlank { "Root" }
+            return "folder::$path"
+        }
+
+        fun folderLabelFor(folderPath: String, vids: List<VideoEntity>): String {
+            return vids.firstNotNullOfOrNull { it.folderName.takeIf { n -> n.isNotBlank() && n != "Root" } }
+                ?: folderPath.trimEnd('/').substringAfterLast('/').ifBlank { "Root" }
+        }
+
+        // Resolve initial grouping key per video (folder-based, respecting manual overrides)
+        data class Candidate(
+            val entity: VideoEntity,
+            val baseItem: VideoItem,
+            val targetKey: String?,
+            val targetName: String?,
+            val isManualSeries: Boolean,
+        )
+
+        val candidates = dedupedVideos.map { entity ->
             val progress = progressMap[entity.id]
             val vOverride = vOverrideMap[entity.id]
-            // Always derive series info from filename only so cached rows pick up parser fixes immediately.
-            val liveParsed = EpisodeParser.parse(entity.displayName)
+            val exactTitle = stripFileExtension(entity.displayName)
+            val folderKey = folderKeyFor(entity)
+            val folderName = entity.folderName.ifBlank {
+                entity.relativePath.trimEnd('/').substringAfterLast('/').ifBlank { "Root" }
+            }
 
-            var effectiveSeriesKey: String? = null
-            var effectiveSeriesName: String? = null
-            var effectiveSeason: Int? = null
-            var effectiveEpisode: Int? = null
+            var resolvedKey: String?
+            var resolvedName: String?
             var hasOverride = false
+            var isManualSeries = false
 
             if (vOverride != null) {
                 hasOverride = true
-                if (!vOverride.forceAsMovie && !vOverride.customSeriesKey.isNullOrBlank()) {
-                    effectiveSeriesKey = vOverride.customSeriesKey
-                    effectiveSeriesName = vOverride.customSeriesName ?: vOverride.customSeriesKey
-                    effectiveSeason = vOverride.customSeasonNumber ?: 1
-                    effectiveEpisode = vOverride.customEpisodeNumber ?: 1
-                }
-            } else if (liveParsed.isEpisode && !liveParsed.seriesNormalizedKey.isNullOrBlank()) {
-                val sOverride = sOverrideMap[liveParsed.seriesNormalizedKey]
-                if (sOverride?.splitAsMovies == true) {
-                    hasOverride = true
+                if (vOverride.forceAsMovie) {
+                    resolvedKey = null
+                    resolvedName = null
+                } else if (!vOverride.customSeriesKey.isNullOrBlank()) {
+                    resolvedKey = vOverride.customSeriesKey
+                    resolvedName = vOverride.customSeriesName ?: vOverride.customSeriesKey.removePrefix("manual::")
+                    isManualSeries = true
                 } else {
-                    effectiveSeriesKey = liveParsed.seriesNormalizedKey
-                    effectiveSeriesName = liveParsed.seriesName ?: liveParsed.displayTitle
-                    effectiveSeason = liveParsed.seasonNumber ?: 1
-                    effectiveEpisode = liveParsed.episodeNumber ?: 1
+                    resolvedKey = folderKey
+                    resolvedName = folderName
                 }
+            } else {
+                resolvedKey = folderKey
+                resolvedName = folderName
             }
 
-            // Apply series-level merge/rename chains
-            if (effectiveSeriesKey != null) {
-                val sOverride = sOverrideMap[effectiveSeriesKey]
+            // Apply series-level rename / merge / split overrides
+            if (resolvedKey != null) {
+                val sOverride = sOverrideMap[resolvedKey]
                 if (sOverride != null) {
+                    hasOverride = true
                     if (sOverride.splitAsMovies) {
-                        effectiveSeriesKey = null
-                        effectiveSeriesName = null
-                        effectiveSeason = null
-                        effectiveEpisode = null
+                        resolvedKey = null
+                        resolvedName = null
+                        isManualSeries = false
                     } else {
                         if (!sOverride.targetSeriesKey.isNullOrBlank()) {
-                            effectiveSeriesKey = sOverride.targetSeriesKey
-                            effectiveSeriesName = sOverride.customName
-                                ?: sOverrideMap[sOverride.targetSeriesKey]?.customName
-                                ?: effectiveSeriesName
+                            val targetKey = sOverride.targetSeriesKey
+                            resolvedKey = targetKey
+                            resolvedName = sOverride.customName
+                                ?: sOverrideMap[targetKey]?.customName
+                                ?: resolvedName
+                            isManualSeries = true
                         } else if (!sOverride.customName.isNullOrBlank()) {
-                            effectiveSeriesName = sOverride.customName
+                            resolvedName = sOverride.customName
                         }
                     }
                 }
             }
 
-            val isEpisode = effectiveSeriesKey != null
-            val displayTitle = when {
-                isEpisode -> liveParsed.episodeTitle ?: EpisodeParser.cleanText(
-                    entity.displayName.substringBeforeLast('.')
-                ).ifBlank { "Episode ${effectiveEpisode ?: 1}" }
-                else -> liveParsed.displayTitle.ifBlank { entity.displayName }
-            }
-
-            VideoItem(
+            val baseItem = VideoItem(
                 id = entity.id,
                 contentUri = entity.contentUri,
                 displayName = entity.displayName,
-                title = displayTitle,
+                title = exactTitle,
                 relativePath = entity.relativePath,
-                folderName = entity.folderName,
+                folderName = folderName,
                 durationMs = entity.durationMs,
                 sizeBytes = entity.sizeBytes,
                 dateAddedSec = entity.dateAddedSec,
                 width = entity.width,
                 height = entity.height,
                 filePath = entity.filePath,
-                isHiddenFolder = entity.isHiddenFolder,
+                isHiddenFolder = false,
                 isPending = entity.isPending,
                 source = entity.source,
                 positionMs = progress?.positionMs ?: 0L,
                 isWatched = progress?.isWatched ?: false,
                 hideFromContinueWatching = progress?.hideFromContinueWatching ?: false,
                 lastPlayedAt = progress?.lastPlayedAt ?: 0L,
-                seriesKey = effectiveSeriesKey,
-                seriesName = effectiveSeriesName,
-                seasonNumber = effectiveSeason,
-                episodeNumber = effectiveEpisode,
-                episodeTitle = liveParsed.episodeTitle,
+                seriesKey = null,
+                seriesName = null,
+                seasonNumber = null,
+                episodeNumber = null,
+                episodeTitle = null,
                 hasManualOverride = hasOverride,
+                isFavorite = favoriteMap.containsKey(entity.contentUri),
+                favoritedAt = favoriteMap[entity.contentUri]?.favoritedAt ?: 0L,
+            )
+
+            Candidate(
+                entity = entity,
+                baseItem = baseItem,
+                targetKey = resolvedKey,
+                targetName = resolvedName,
+                isManualSeries = isManualSeries,
             )
         }
 
-        val movies = resolvedVideos.filterNot { it.isEpisode }
+        val grouped = candidates
+            .filter { it.targetKey != null }
+            .groupBy { it.targetKey!! }
 
-        // Group every folder containing videos as one series card.
-        // Filename patterns are kept strictly as a bonus for season/episode ordering inside each folder.
-        val parsedById = visibleVideos.associate { it.id to EpisodeParser.parse(it.displayName) }
-        val seriesGroups = resolvedVideos
-            .groupBy { it.relativePath.ifBlank { it.folderName }.ifBlank { "Videos" } }
-            .map { (folderPath, rawFolderVideos) ->
-                val folderKey = "folder::$folderPath"
-                val folderName = rawFolderVideos.firstNotNullOfOrNull { it.folderName.takeIf { n -> n.isNotBlank() } }
-                    ?: folderPath.trimEnd('/').substringAfterLast('/').ifBlank { "Videos" }
-                val resolvedTitle = sOverrideMap[folderKey]?.customName?.takeIf { it.isNotBlank() }
-                    ?: folderName
+        val moviesList = mutableListOf<VideoItem>()
+        val seriesGroups = mutableListOf<SeriesItem>()
+        val allResolvedVideos = mutableListOf<VideoItem>()
 
-                val orderedRaw = rawFolderVideos.sortedWith(
-                    compareBy<VideoItem>(
-                        { if (it.isEpisode) 0 else 1 },
-                        { if (it.isEpisode) (it.seasonNumber ?: 1) else 1 },
-                        { if (it.isEpisode) (it.episodeNumber ?: Int.MAX_VALUE) else Int.MAX_VALUE },
-                        { it.displayName.lowercase() },
-                        { it.dateAddedSec },
+        // Forced-as-movie videos
+        candidates.filter { it.targetKey == null }.forEach { c ->
+            moviesList.add(c.baseItem)
+            allResolvedVideos.add(c.baseItem)
+        }
+
+        for ((groupKey, groupCandidates) in grouped) {
+            val anyManual = groupCandidates.any { it.isManualSeries }
+            if (groupCandidates.size == 1 && !anyManual) {
+                // Single video in a folder -> movie card
+                val item = groupCandidates.first().baseItem
+                moviesList.add(item)
+                allResolvedVideos.add(item)
+            } else {
+                // 2+ videos in a folder (or manually grouped series) -> series card named after folder/override
+                val folderPath = groupCandidates.first().entity.relativePath
+                    .ifBlank { groupCandidates.first().entity.folderName }
+                    .ifBlank { "Root" }
+                val defaultLabel = folderLabelFor(folderPath, groupCandidates.map { it.entity })
+                val resolvedTitle = sOverrideMap[groupKey]?.customName?.takeIf { it.isNotBlank() }
+                    ?: groupCandidates.firstNotNullOfOrNull { it.targetName?.takeIf { n -> n.isNotBlank() } }
+                    ?: defaultLabel
+
+                val sortedVideos = groupCandidates
+                    .sortedWith(
+                        compareBy<Candidate>(
+                            { it.entity.displayName.lowercase() },
+                            { it.entity.dateAddedSec },
+                        )
                     )
-                )
-
-                val enrichedEpisodes = orderedRaw.mapIndexed { idx, vid ->
-                    val parsed = parsedById[vid.id]
-                    val hasBonusPattern = vid.isEpisode && vid.episodeNumber != null
-                    val epNum = if (hasBonusPattern) vid.episodeNumber!! else idx + 1
-                    val seasonNum = if (hasBonusPattern) (vid.seasonNumber ?: 1) else 1
-                    val epTitle = if (hasBonusPattern) {
-                        parsed?.episodeTitle?.takeIf { it.isNotBlank() } ?: "Episode $epNum"
-                    } else {
-                        "Episode ${idx + 1}"
-                    }
-                    vid.copy(
-                        seriesKey = folderKey,
-                        seriesName = resolvedTitle,
-                        seasonNumber = seasonNum,
-                        episodeNumber = epNum,
-                        title = epTitle,
-                    )
-                }
-
-                val seasons = enrichedEpisodes
-                    .groupBy { it.seasonNumber ?: 1 }
-                    .toSortedMap()
-                    .map { (seasonNum, seasonEps) ->
-                        SeasonGroup(
-                            seasonNumber = seasonNum,
-                            episodes = seasonEps,
+                    .map { c ->
+                        c.baseItem.copy(
+                            seriesKey = groupKey,
+                            seriesName = resolvedTitle,
+                            seasonNumber = null,
+                            episodeNumber = null,
+                            episodeTitle = null,
                         )
                     }
 
-                val flatOrdered = seasons.flatMap { it.episodes }
-                val totalEps = flatOrdered.size
-                val watchedEps = flatOrdered.count { it.isWatched }
-                val totalDuration = flatOrdered.sumOf { it.durationMs }
-                val totalSize = flatOrdered.sumOf { it.sizeBytes }
-                val latestAdded = flatOrdered.maxOfOrNull { it.dateAddedSec } ?: 0L
-                val latestEpisode = flatOrdered.maxByOrNull { it.dateAddedSec } ?: flatOrdered.last()
+                allResolvedVideos.addAll(sortedVideos)
+
+                val seasons = listOf(
+                    SeasonGroup(
+                        seasonNumber = 1,
+                        episodes = sortedVideos,
+                    )
+                )
+
+                val totalCount = sortedVideos.size
+                val watchedCount = sortedVideos.count { it.isWatched }
+                val totalDuration = sortedVideos.sumOf { it.durationMs }
+                val totalSize = sortedVideos.sumOf { it.sizeBytes }
+                val latestAdded = sortedVideos.maxOfOrNull { it.dateAddedSec } ?: 0L
+                val latestVideo = sortedVideos.maxByOrNull { it.dateAddedSec } ?: sortedVideos.last()
                 val overallProgress = if (totalDuration > 0L) {
-                    (flatOrdered.sumOf { ep ->
-                        if (ep.isWatched) ep.durationMs else ep.positionMs.coerceAtMost(ep.durationMs)
+                    (sortedVideos.sumOf { vid ->
+                        if (vid.isWatched) vid.durationMs else vid.positionMs.coerceAtMost(vid.durationMs)
                     }.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
                 } else {
-                    if (totalEps > 0) watchedEps.toFloat() / totalEps else 0f
+                    if (totalCount > 0) watchedCount.toFloat() / totalCount else 0f
                 }
 
-                val lastPlayedEp = flatOrdered.filter { it.lastPlayedAt > 0L }.maxByOrNull { it.lastPlayedAt }
+                val lastPlayed = sortedVideos.filter { it.lastPlayedAt > 0L }.maxByOrNull { it.lastPlayedAt }
                 val nextToPlay = when {
-                    lastPlayedEp != null && !lastPlayedEp.isWatched -> lastPlayedEp
-                    lastPlayedEp != null -> {
-                        val idx = flatOrdered.indexOf(lastPlayedEp)
-                        flatOrdered.getOrNull(idx + 1) ?: flatOrdered.firstOrNull { !it.isWatched } ?: flatOrdered.first()
+                    lastPlayed != null && !lastPlayed.isWatched -> lastPlayed
+                    lastPlayed != null -> {
+                        val idx = sortedVideos.indexOf(lastPlayed)
+                        sortedVideos.getOrNull(idx + 1) ?: sortedVideos.firstOrNull { !it.isWatched } ?: sortedVideos.first()
                     }
-                    else -> flatOrdered.firstOrNull { !it.isWatched } ?: flatOrdered.first()
+                    else -> sortedVideos.firstOrNull { !it.isWatched } ?: sortedVideos.first()
                 }
 
-                SeriesItem(
-                    seriesKey = folderKey,
-                    title = resolvedTitle,
-                    seasons = seasons,
-                    latestEpisode = latestEpisode,
-                    totalEpisodes = totalEps,
-                    watchedEpisodes = watchedEps,
-                    totalDurationMs = totalDuration,
-                    totalSizeBytes = totalSize,
-                    latestDateAddedSec = latestAdded,
-                    overallProgress = overallProgress,
-                    nextEpisodeToPlay = nextToPlay,
-                    lastPlayedAt = flatOrdered.maxOfOrNull { it.lastPlayedAt } ?: 0L,
+                seriesGroups.add(
+                    SeriesItem(
+                        seriesKey = groupKey,
+                        title = resolvedTitle,
+                        seasons = seasons,
+                        latestEpisode = latestVideo,
+                        totalEpisodes = totalCount,
+                        watchedEpisodes = watchedCount,
+                        totalDurationMs = totalDuration,
+                        totalSizeBytes = totalSize,
+                        latestDateAddedSec = latestAdded,
+                        overallProgress = overallProgress,
+                        nextEpisodeToPlay = nextToPlay,
+                        lastPlayedAt = sortedVideos.maxOfOrNull { it.lastPlayedAt } ?: 0L,
+                    )
                 )
             }
-            .sortedBy { it.title.lowercase() }
+        }
 
-        val folders = resolvedVideos
-            .groupBy { it.relativePath.ifBlank { it.folderName } }
+        val sortedMovies = moviesList.sortedWith(compareBy({ it.title.lowercase() }, { it.dateAddedSec }))
+        val sortedSeries = seriesGroups.sortedBy { it.title.lowercase() }
+
+        val folders = allResolvedVideos
+            .groupBy { it.relativePath.ifBlank { it.folderName }.ifBlank { "Root" } }
             .map { (path, vids) ->
                 val sorted = vids.sortedWith(compareBy({ it.displayName.lowercase() }, { it.dateAddedSec }))
                 val newest = vids.maxByOrNull { it.dateAddedSec } ?: vids.first()
                 FolderItem(
                     folderPath = path,
-                    folderName = newest.folderName.ifBlank { "Videos" },
+                    folderName = newest.folderName.ifBlank { "Root" },
                     videos = sorted,
                     thumbnailUri = newest.contentUri,
                     totalSizeBytes = vids.sumOf { it.sizeBytes },
@@ -638,16 +602,22 @@ class LibraryRepository(
             }
             .sortedBy { it.folderName.lowercase() }
 
-        val continueWatching = resolvedVideos
+        val continueWatching = allResolvedVideos
             .filter { it.isInProgress }
             .sortedByDescending { it.lastPlayedAt }
 
+        val favoritedVideos = allResolvedVideos
+            .filter { it.isFavorite }
+            .sortedByDescending { it.favoritedAt }
+
         return LibrarySnapshot(
-            allVideos = resolvedVideos,
-            movies = movies,
-            series = seriesGroups,
+            allVideos = allResolvedVideos.sortedWith(compareBy({ it.displayName.lowercase() }, { it.dateAddedSec })),
+            movies = sortedMovies,
+            series = sortedSeries,
             folders = folders,
             continueWatching = continueWatching,
+            favorites = favoritedVideos,
+            favoriteUris = favoriteUriSet,
             rawTotalVideosCount = dedupedVideos.size,
         )
     }

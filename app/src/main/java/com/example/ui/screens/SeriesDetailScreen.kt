@@ -75,6 +75,7 @@ fun SeriesDetailScreen(
     onPlayEpisode: (VideoItem, List<VideoItem>) -> Unit,
     onEpisodeMoreClick: (VideoItem) -> Unit,
     onSeriesMoreClick: (SeriesItem) -> Unit,
+    onToggleFavorite: (VideoItem) -> Unit = {},
     miniPlayerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -179,10 +180,10 @@ fun SeriesDetailScreen(
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        labelColor = MaterialTheme.colorScheme.onBackground,
-                                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                                        selectedLabelColor = MaterialTheme.colorScheme.background,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                     ),
                                     border = null,
                                 )
@@ -201,6 +202,7 @@ fun SeriesDetailScreen(
                         onClick = { onPlayEpisode(ep, allEpisodesQueue) },
                         onLongClick = { onEpisodeMoreClick(ep) },
                         onMoreClick = { onEpisodeMoreClick(ep) },
+                        onToggleFavorite = { onToggleFavorite(ep) },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -221,8 +223,8 @@ private fun SeriesBackdropHeader(
     val playLabel = remember(series) {
         when {
             series.isFullyWatched -> "Watch again"
-            series.watchedEpisodes == 0 && nextEp.positionMs < 3_000L -> "Play E${nextEp.episodeNumber ?: 1}"
-            else -> "Play next • E${nextEp.episodeNumber ?: 1}"
+            series.watchedEpisodes == 0 && nextEp.positionMs < 3_000L -> "Play"
+            else -> "Resume"
         }
     }
 
@@ -336,7 +338,7 @@ private fun SeriesBackdropHeader(
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -367,14 +369,11 @@ fun EpisodeRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit,
+    onToggleFavorite: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val label = remember(episode.episodeNumber, episode.title) {
-        when {
-            episode.title.startsWith("Episode ", ignoreCase = true) -> episode.title
-            episode.episodeNumber != null -> "Episode ${episode.episodeNumber} • ${episode.title}"
-            else -> episode.title
-        }
+    val label = remember(episode.displayName) {
+        com.example.data.scanner.stripFileExtension(episode.displayName)
     }
 
     Row(
@@ -403,6 +402,9 @@ fun EpisodeRow(
             isWatched = episode.isWatched,
             badgeText = if (isPlayingNow) "PLAYING" else null,
             contentDescription = label,
+            isFavorite = episode.isFavorite,
+            onToggleFavorite = onToggleFavorite,
+            favoriteTestTag = "episode_favorite_toggle_${episode.id}",
             modifier = Modifier.width(142.dp),
         )
         Spacer(modifier = Modifier.width(12.dp))

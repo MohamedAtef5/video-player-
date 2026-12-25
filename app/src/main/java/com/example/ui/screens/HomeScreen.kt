@@ -79,8 +79,6 @@ fun HomeScreen(
     isRefreshing: Boolean,
     totalVisibleVideos: Int,
     rawTotalVideos: Int,
-    rawMediaStoreCount: Int?,
-    folderVideosCount: Int,
     lastException: String?,
     gridItems: List<LibraryGridItem>,
     continueWatching: List<VideoItem>,
@@ -91,7 +89,6 @@ fun HomeScreen(
     onOpenSort: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGrouping: () -> Unit,
-    onAddFolder: () -> Unit,
     onRefresh: () -> Unit,
     onAllowAllVideos: () -> Unit,
     onAllowAccess: () -> Unit = onAllowAllVideos,
@@ -100,6 +97,7 @@ fun HomeScreen(
     onOpenFolder: (FolderItem) -> Unit,
     onVideoLongClick: (VideoItem, Boolean) -> Unit,
     onSeriesLongClick: (SeriesItem) -> Unit,
+    onToggleFavorite: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -120,7 +118,7 @@ fun HomeScreen(
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -140,9 +138,8 @@ fun HomeScreen(
                             "Scanning device storage…"
                         }
                     }
-                    scanProgress.hasCompletedInitialScan || rawTotalVideos > 0 || rawMediaStoreCount != null || folderVideosCount > 0 -> {
-                        val msText = rawMediaStoreCount?.toString() ?: "err"
-                        "$totalVisibleVideos shown • MediaStore raw: $msText • Folders: $folderVideosCount"
+                    scanProgress.hasCompletedInitialScan || rawTotalVideos > 0 -> {
+                        if (totalVisibleVideos == 1) "1 video" else "$totalVisibleVideos videos"
                     }
                     else -> null
                 }
@@ -187,7 +184,7 @@ fun HomeScreen(
             }
         }
 
-        // Scrollable filter chips with crimson selected accent
+        // Scrollable filter chips using primary selected accent
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -206,10 +203,10 @@ fun HomeScreen(
                     },
                     shape = RoundedCornerShape(8.dp),
                     colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        labelColor = MaterialTheme.colorScheme.onBackground,
-                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                        selectedLabelColor = MaterialTheme.colorScheme.background,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                     border = null,
                     modifier = Modifier.testTag("filter_chip_${filter.name.lowercase()}"),
@@ -326,8 +323,6 @@ fun HomeScreen(
                     rawTotalVideos = rawTotalVideos,
                     onAllowAllVideos = onAllowAllVideos,
                     onAllowAccess = onAllowAccess,
-                    onAddFolder = onAddFolder,
-                    onOpenSettings = onOpenSettings,
                     onOpenGrouping = onOpenGrouping,
                     onRefresh = onRefresh,
                 )
@@ -372,6 +367,7 @@ fun HomeScreen(
                                                 video = vid,
                                                 onClick = { onPlayVideo(vid, continueWatching) },
                                                 onLongClick = { onVideoLongClick(vid, true) },
+                                                onToggleFavorite = { onToggleFavorite(vid) },
                                             )
                                         }
                                     }
@@ -410,6 +406,7 @@ fun HomeScreen(
                                                 onPlayVideo(item.video, queue)
                                             },
                                             onLongClick = { onVideoLongClick(item.video, isContinue) },
+                                            onToggleFavorite = { onToggleFavorite(item.video) },
                                         )
                                     }
                                     is LibraryGridItem.SeriesCard -> {
@@ -436,15 +433,19 @@ private fun EmptyLibraryState(
     rawTotalVideos: Int,
     onAllowAllVideos: () -> Unit,
     onAllowAccess: () -> Unit,
-    onAddFolder: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenGrouping: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val isDenied = accessState == VideoAccessState.DENIED && rawTotalVideos == 0
-    val isPartial = accessState == VideoAccessState.PARTIAL
-    val isEmptySeries = activeFilter == LibraryFilter.SERIES && rawTotalVideos > 0
-    val isFiltered = rawTotalVideos > 0 && !isEmptySeries
+    val permissionLabel = when (accessState) {
+        VideoAccessState.GRANTED -> "Granted"
+        VideoAccessState.PARTIAL -> "Partial"
+        VideoAccessState.DENIED -> "Denied"
+    }
+    val isRawZero = rawTotalVideos == 0
+    val isDenied = accessState == VideoAccessState.DENIED && isRawZero
+    val isPartial = accessState == VideoAccessState.PARTIAL && isRawZero
+    val isEmptySeriesTab = activeFilter == LibraryFilter.SERIES && rawTotalVideos > 0
+    val isOtherFilteredEmpty = !isRawZero && !isEmptySeriesTab
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -463,23 +464,21 @@ private fun EmptyLibraryState(
         ) {
             Icon(
                 imageVector = when {
-                    isEmptySeries -> Icons.Filled.AccountTree
+                    isEmptySeriesTab -> Icons.Filled.AccountTree
                     isPartial -> Icons.Filled.PermMedia
-                    isFiltered -> Icons.Filled.FilterListOff
+                    isOtherFilteredEmpty -> Icons.Filled.FilterListOff
                     else -> Icons.Filled.VideoLibrary
                 },
                 contentDescription = null,
-                tint = if (isPartial || isEmptySeries || isDenied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isPartial || isDenied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(34.dp),
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = when {
-                isEmptySeries -> "No series matched yet"
-                isFiltered -> stringResource(R.string.empty_filtered_title)
-                isPartial -> stringResource(R.string.empty_partial_title)
-                isDenied -> stringResource(R.string.empty_permission_title)
+                isEmptySeriesTab -> "No multi-video folders yet"
+                isOtherFilteredEmpty -> "Nothing in ${activeFilter.label} yet"
                 else -> stringResource(R.string.empty_library_title)
             },
             style = MaterialTheme.typography.titleLarge,
@@ -489,11 +488,9 @@ private fun EmptyLibraryState(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = when {
-                isEmptySeries -> "None of your $rawTotalVideos videos matched an episode pattern like S01E02, 1x02, EP02, or \" - 02 - \". Open Grouping to see every file."
-                isFiltered -> stringResource(R.string.empty_filtered_subtitle, rawTotalVideos)
-                isPartial -> stringResource(R.string.empty_partial_subtitle)
-                isDenied -> stringResource(R.string.empty_permission_subtitle)
-                else -> stringResource(R.string.empty_library_subtitle)
+                isEmptySeriesTab -> "Put two or more videos in the same folder to group them as a series, or open Grouping to organize them manually."
+                isOtherFilteredEmpty -> "Your library has $rawTotalVideos video(s). Switch to All to see everything."
+                else -> "Permission state: $permissionLabel"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -504,7 +501,7 @@ private fun EmptyLibraryState(
         if (isDenied) {
             Button(
                 onClick = onAllowAccess,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("empty_allow_access_button"),
             ) {
@@ -513,10 +510,22 @@ private fun EmptyLibraryState(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        if (isEmptySeries) {
+        if (isPartial) {
+            Button(
+                onClick = onAllowAllVideos,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.testTag("empty_allow_all_button"),
+            ) {
+                Text(stringResource(R.string.permission_allow_all))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (isEmptySeriesTab) {
             Button(
                 onClick = onOpenGrouping,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("empty_open_grouping_button"),
             ) {
@@ -533,49 +542,6 @@ private fun EmptyLibraryState(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        if (isPartial) {
-            Button(
-                onClick = onAllowAllVideos,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("empty_allow_all_button"),
-            ) {
-                Text(stringResource(R.string.permission_allow_all))
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        if (isFiltered) {
-            Button(
-                onClick = onOpenSettings,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("empty_open_filters_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-
-        Button(
-            onClick = onAddFolder,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (!isPartial && !isFiltered) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = if (!isPartial && !isFiltered) Color.White else MaterialTheme.colorScheme.onSurface,
-            ),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.testTag("empty_add_folder_button"),
-        ) {
-            Text("Add folder")
-        }
-        Spacer(modifier = Modifier.height(8.dp))
         OutlinedButton(
             onClick = onRefresh,
             shape = RoundedCornerShape(12.dp),

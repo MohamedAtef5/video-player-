@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.parser.FormatUtils
+import com.example.data.repository.VideoAccessState
 import com.example.data.scanner.MediaPermissionHelper
 import com.example.data.scanner.ScanDiagnostics
 import com.example.ui.theme.CineWatchedGreen
@@ -131,7 +132,10 @@ fun DiagnosticsScreen(
                     Button(
                         onClick = onRunScan,
                         enabled = !isScanning,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).testTag("diagnostics_scan_now_button"),
                     ) {
@@ -165,14 +169,44 @@ fun DiagnosticsScreen(
 
             // Summary strip
             item {
+                val permLabel = when (diagnostics.accessState) {
+                    VideoAccessState.GRANTED -> "Granted"
+                    VideoAccessState.PARTIAL -> "Partial"
+                    VideoAccessState.DENIED -> "Denied"
+                }
+                val zeroReason = if (diagnostics.uniqueVideosReturned == 0) {
+                    when {
+                        diagnostics.accessState == VideoAccessState.DENIED ->
+                            "Video permission is Denied, so MediaStore cannot return videos."
+                        diagnostics.accessState == VideoAccessState.PARTIAL ->
+                            "Access is Partial and no selected videos matched."
+                        !diagnostics.lastException.isNullOrBlank() ->
+                            "A query failed: ${diagnostics.lastException}"
+                        else ->
+                            "MediaStore returned 0 non-pending, non-trashed video rows across all volumes."
+                    }
+                } else {
+                    null
+                }
                 DiagCard(title = "Summary") {
+                    KeyValueRow(
+                        "Permission state",
+                        permLabel,
+                        highlight = diagnostics.accessState == VideoAccessState.GRANTED,
+                        isError = diagnostics.accessState == VideoAccessState.DENIED,
+                    )
                     KeyValueRow("Unique MediaStore videos", "${diagnostics.uniqueVideosReturned}", highlight = diagnostics.uniqueVideosReturned > 0)
-                    KeyValueRow("Linked folders count", "${diagnostics.linkedFoldersCount}")
-                    KeyValueRow("Folder videos count", "${diagnostics.folderVideosCount}", highlight = diagnostics.folderVideosCount > 0)
-                    KeyValueRow("Visible after merge & filters", "$visibleVideosCount", highlight = visibleVideosCount > 0)
-                    KeyValueRow("Video.Media[VOLUME_EXTERNAL] raw", diagnostics.rawVolumeExternalCount?.toString() ?: "ERROR / NULL")
-                    KeyValueRow("Video.Media.EXTERNAL_CONTENT_URI raw", diagnostics.rawVideoExternalCount?.toString() ?: "ERROR / NULL")
-                    KeyValueRow("Files(external) MEDIA_TYPE_VIDEO raw", diagnostics.rawFilesExternalCount?.toString() ?: "ERROR / NULL")
+                    KeyValueRow("Visible in library", "$visibleVideosCount", highlight = visibleVideosCount > 0)
+                    if (zeroReason != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Why count is zero: $zeroReason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("diagnostics_zero_reason"),
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
                     KeyValueRow("Last exception", diagnostics.lastException ?: "None", isError = !diagnostics.lastException.isNullOrBlank())
                     val timeLabel = if (diagnostics.lastScanTimestampMs > 0L) {
                         SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date(diagnostics.lastScanTimestampMs))
@@ -278,9 +312,9 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // External volumes
+            // Volumes and per-volume counts
             item {
-                DiagCard(title = "External Volumes (${diagnostics.externalVolumeNames.size})") {
+                DiagCard(title = "Videos Found Per Volume (${diagnostics.externalVolumeNames.size})") {
                     if (diagnostics.externalVolumeNames.isEmpty()) {
                         Text(
                             text = "No volume names returned",
@@ -289,10 +323,12 @@ fun DiagnosticsScreen(
                         )
                     } else {
                         diagnostics.externalVolumeNames.forEach { vol ->
-                            Text(
-                                text = "• $vol",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                modifier = Modifier.padding(vertical = 2.dp),
+                            val count = diagnostics.volumeCounts[vol]
+                            KeyValueRow(
+                                key = vol,
+                                value = count?.let { if (it == 1) "1 video" else "$it videos" } ?: "Not scanned / error",
+                                highlight = (count ?: 0) > 0,
+                                isError = diagnostics.volumeCounts.containsKey(vol) && count == null,
                             )
                         }
                     }

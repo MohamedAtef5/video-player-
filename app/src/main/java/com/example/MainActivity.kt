@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -35,9 +36,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
@@ -81,6 +84,7 @@ import com.example.ui.components.SortBottomSheet
 import com.example.ui.components.VideoActionsSheet
 import com.example.player.PlayerUiState
 import com.example.ui.screens.DiagnosticsScreen
+import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.FolderDetailScreen
 import com.example.ui.screens.GroupingScreen
 import com.example.ui.screens.HomeScreen
@@ -120,6 +124,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                viewModel.playbackController.pause()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -135,6 +147,8 @@ class MainActivity : ComponentActivity() {
             addAction(ACTION_PIP_CLOSE)
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val screenOffFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        ContextCompat.registerReceiver(this, screenOffReceiver, screenOffFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val playerState by viewModel.playerState.collectAsStateWithLifecycle()
@@ -189,6 +203,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         resetWindowBrightness(window)
+        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isLocked = keyguardManager?.isKeyguardLocked == true
+        if (isLocked) {
+            viewModel.playbackController.pause()
+        }
         if (wasInPipMode || isInPipModeState) {
             // PiP window is no longer visible: stop audio and release the player completely
             stopAndReleaseForPipClose()
@@ -210,6 +229,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(pipActionReceiver) }
+        runCatching { unregisterReceiver(screenOffReceiver) }
         super.onDestroy()
     }
 
@@ -292,6 +312,7 @@ private fun CineVaultRoot(
 
     // Compute sibling videos for portrait Up next & landscape split view (folder series, or active queue)
     val currentVideo = playerState.currentVideo
+    val isCurrentFavorite = currentVideo != null && currentVideo.contentUri in library.favoriteUris
     val siblingInfo = remember(currentVideo?.id, currentVideo?.seriesKey, currentVideo?.relativePath, currentVideo?.folderName, library.series, library.folders, playerState.queue) {
         if (currentVideo == null) {
             "" to emptyList<VideoItem>()
@@ -367,14 +388,6 @@ private fun CineVaultRoot(
         viewModel.onPermissionResult()
     }
 
-    val folderTreeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.addLinkedFolder(uri)
-        }
-    }
-
     // Display transient feedback messages
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
@@ -406,7 +419,6 @@ private fun CineVaultRoot(
 
     val showPermissionGate = uiState.accessState == VideoAccessState.DENIED &&
         !uiState.permissionPromptDismissed &&
-        settings.linkedFolderUris.isEmpty() &&
         library.allVideos.isEmpty()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -416,6 +428,7 @@ private fun CineVaultRoot(
                 contentWindowInsets = WindowInsets.safeDrawing,
             ) { innerPadding ->
                 PermissionScreen(
+                    accessState = uiState.accessState,
                     wasDeniedBefore = settings.permissionRequestedBefore,
                     onGrantAccess = {
                         viewModel.onPermissionRequested()
@@ -457,13 +470,32 @@ private fun CineVaultRoot(
                                 },
                                 label = { Text(stringResource(R.string.nav_library)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                                 modifier = Modifier.testTag("nav_tab_library"),
+                            )
+                            NavigationBarItem(
+                                selected = uiState.selectedTab == AppTab.FAVORITES,
+                                onClick = { viewModel.selectTab(AppTab.FAVORITES) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (uiState.selectedTab == AppTab.FAVORITES) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = stringResource(R.string.nav_favorites),
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_favorites)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.testTag("nav_tab_favorites"),
                             )
                             NavigationBarItem(
                                 selected = uiState.selectedTab == AppTab.SEARCH,
@@ -476,9 +508,9 @@ private fun CineVaultRoot(
                                 },
                                 label = { Text(stringResource(R.string.nav_search)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
@@ -495,9 +527,9 @@ private fun CineVaultRoot(
                                 },
                                 label = { Text(stringResource(R.string.nav_settings)) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
@@ -533,6 +565,7 @@ private fun CineVaultRoot(
                                     },
                                     onEpisodeMoreClick = { ep -> selectedVideoForSheet = ep to false },
                                     onSeriesMoreClick = { s -> selectedSeriesForSheet = s },
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                     miniPlayerSlot = miniPlayerComposable,
                                 )
                             } else {
@@ -557,6 +590,7 @@ private fun CineVaultRoot(
                                         }
                                     },
                                     onVideoMoreClick = { vid -> selectedVideoForSheet = vid to false },
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                     miniPlayerSlot = miniPlayerComposable,
                                 )
                             } else {
@@ -577,11 +611,12 @@ private fun CineVaultRoot(
 
                         is AppScreen.Grouping -> {
                             GroupingScreen(
-                                allVideos = library.allVideos,
-                                seriesCount = library.series.size,
+                                seriesList = library.series,
+                                movies = library.movies,
                                 bottomContentPadding = contentBottomPadding,
                                 onBack = { viewModel.navigateBack() },
                                 onVideoClick = { vid -> videoForAssignSeries = vid },
+                                onSeriesClick = { series -> selectedSeriesForSheet = series },
                             )
                         }
 
@@ -594,8 +629,6 @@ private fun CineVaultRoot(
                                     isRefreshing = uiState.isRefreshing,
                                     totalVisibleVideos = library.allVideos.size,
                                     rawTotalVideos = library.rawTotalVideosCount,
-                                    rawMediaStoreCount = diagnostics.rawVolumeExternalCount ?: diagnostics.rawVideoExternalCount,
-                                    folderVideosCount = diagnostics.folderVideosCount,
                                     lastException = diagnostics.lastException,
                                     gridItems = gridItems,
                                     continueWatching = library.continueWatching,
@@ -606,7 +639,6 @@ private fun CineVaultRoot(
                                     onOpenSort = { showSortSheet = true },
                                     onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                                     onOpenGrouping = { viewModel.openGrouping() },
-                                    onAddFolder = { folderTreeLauncher.launch(null) },
                                     onRefresh = { viewModel.scanLibrary(isPullToRefresh = true) },
                                     onAllowAllVideos = {
                                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -628,6 +660,21 @@ private fun CineVaultRoot(
                                         selectedVideoForSheet = vid to isContinue
                                     },
                                     onSeriesLongClick = { s -> selectedSeriesForSheet = s },
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                )
+
+                                AppTab.FAVORITES -> FavoritesScreen(
+                                    favorites = library.favorites,
+                                    query = uiState.favoritesQuery,
+                                    bottomContentPadding = contentBottomPadding,
+                                    onQueryChange = viewModel::updateFavoritesQuery,
+                                    onPlayVideo = { vid, queue ->
+                                        viewModel.playbackController.playVideo(vid, queue)
+                                    },
+                                    onRemoveFavorite = viewModel::removeFavorite,
+                                    onVideoLongClick = { vid ->
+                                        selectedVideoForSheet = vid to false
+                                    },
                                 )
 
                                 AppTab.SEARCH -> SearchScreen(
@@ -644,6 +691,7 @@ private fun CineVaultRoot(
                                     },
                                     onOpenSeries = { s -> viewModel.openSeries(s.seriesKey) },
                                     onVideoMoreClick = { vid -> selectedVideoForSheet = vid to false },
+                                    onToggleFavorite = viewModel::toggleFavorite,
                                 )
 
                                 AppTab.SETTINGS -> SettingsScreen(
@@ -655,12 +703,7 @@ private fun CineVaultRoot(
                                     onDefaultSpeedChange = viewModel::setDefaultSpeed,
                                     onAutoPlayNextChange = viewModel::setAutoPlayNext,
                                     onResumeEnabledChange = viewModel::setResumeEnabled,
-                                    onHideHiddenChange = viewModel::setHideHiddenFolders,
-                                    onSkipShortChange = viewModel::setSkipShortVideos,
-                                    onSkipPendingChange = viewModel::setSkipPendingItems,
                                     onRescanClick = { viewModel.scanLibrary() },
-                                    onAddFolder = { folderTreeLauncher.launch(null) },
-                                    onRemoveFolder = { viewModel.removeLinkedFolder(it) },
                                     onOpenGrouping = { viewModel.openGrouping() },
                                     onOpenDiagnostics = { viewModel.openDiagnostics() },
                                     onClearHistory = viewModel::clearWatchHistory,
@@ -703,6 +746,10 @@ private fun CineVaultRoot(
                 },
                 onToggleTrueFullscreen = { viewModel.playbackController.toggleTrueFullscreen() },
                 onSetTrueFullscreen = { viewModel.playbackController.setTrueFullscreen(it) },
+                isFavorite = isCurrentFavorite,
+                onToggleFavorite = {
+                    currentVideo?.let { viewModel.toggleFavorite(it) }
+                },
             )
         }
     }
@@ -719,8 +766,10 @@ private fun CineVaultRoot(
     selectedVideoForSheet?.let { (video, isContinue) ->
         VideoActionsSheet(
             video = video,
+            isFavorite = video.contentUri in library.favoriteUris,
             isContinueWatching = isContinue,
             onDismiss = { selectedVideoForSheet = null },
+            onToggleFavorite = { viewModel.toggleFavorite(video) },
             onAddOrMoveToSeries = { videoForAssignSeries = video },
             onTreatAsMovie = { viewModel.treatVideoAsMovie(video) },
             onToggleWatched = { viewModel.markVideoWatched(video, !video.isWatched) },

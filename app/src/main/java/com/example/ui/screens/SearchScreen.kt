@@ -63,6 +63,7 @@ fun SearchScreen(
     onPlayVideo: (VideoItem, List<VideoItem>) -> Unit,
     onOpenSeries: (SeriesItem) -> Unit,
     onVideoMoreClick: (VideoItem) -> Unit,
+    onToggleFavorite: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val trimmed = query.trim().lowercase()
@@ -293,6 +294,7 @@ fun SearchScreen(
                             },
                             onLongClick = { onVideoMoreClick(movie) },
                             onMoreClick = { onVideoMoreClick(movie) },
+                            onToggleFavorite = { onToggleFavorite(movie) },
                         )
                     }
                 }
@@ -316,6 +318,7 @@ fun SearchScreen(
                             },
                             onLongClick = { onVideoMoreClick(ep) },
                             onMoreClick = { onVideoMoreClick(ep) },
+                            onToggleFavorite = { onToggleFavorite(ep) },
                         )
                     }
                 }

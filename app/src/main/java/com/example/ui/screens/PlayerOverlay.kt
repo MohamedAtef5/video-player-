@@ -56,12 +56,14 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -69,9 +71,12 @@ import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -245,6 +250,8 @@ fun PlayerOverlay(
     onPlayFromQueue: (VideoItem) -> Unit = {},
     onToggleTrueFullscreen: () -> Unit = {},
     onSetTrueFullscreen: (Boolean) -> Unit = {},
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val video = playerState.currentVideo ?: return
@@ -260,6 +267,7 @@ fun PlayerOverlay(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showHorizontalQueue by remember { mutableStateOf(false) }
 
     // Gesture feedback states
@@ -855,7 +863,10 @@ fun PlayerOverlay(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Button(
                                     onClick = { dismissErrorSafely() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
                                     Text(stringResource(R.string.player_dismiss))
@@ -898,7 +909,10 @@ fun PlayerOverlay(
                                     }
                                     Button(
                                         onClick = onNextEpisode,
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ),
                                         shape = RoundedCornerShape(10.dp),
                                     ) {
                                         Text(stringResource(R.string.player_play_now))
@@ -1006,9 +1020,9 @@ fun PlayerOverlay(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (!compact && video.isEpisode && video.seriesName != null) {
+                                    if (!compact && (!video.seriesName.isNullOrBlank() || video.folderName.isNotBlank())) {
                                         Text(
-                                            text = "${video.seriesName} • S${video.seasonNumber ?: 1}E${video.episodeNumber ?: 1}",
+                                            text = video.seriesName?.takeIf { it.isNotBlank() } ?: video.folderName,
                                             color = Color.White.copy(alpha = 0.75f),
                                             style = MaterialTheme.typography.bodySmall,
                                             maxLines = 1,
@@ -1073,6 +1087,48 @@ fun PlayerOverlay(
                                         tint = Color.White,
                                     )
                                 }
+                                Box {
+                                    IconButton(
+                                        onClick = {
+                                            showOverflowMenu = true
+                                            interactionTick++
+                                        },
+                                        modifier = Modifier.testTag("player_overflow_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MoreVert,
+                                            contentDescription = stringResource(R.string.cd_more_options),
+                                            tint = Color.White,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showOverflowMenu,
+                                        onDismissRequest = { showOverflowMenu = false },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        if (isFavorite) R.string.video_remove_favorite else R.string.video_add_favorite
+                                                    )
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                                    contentDescription = null,
+                                                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onToggleFavorite()
+                                                interactionTick++
+                                            },
+                                            modifier = Modifier.testTag("player_overflow_favorite"),
+                                        )
+                                    }
+                                }
                             }
 
                             // Center transport controls
@@ -1133,7 +1189,7 @@ fun PlayerOverlay(
                                             } else {
                                                 stringResource(R.string.cd_play)
                                             },
-                                            tint = Color.White,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
                                             modifier = Modifier.size(playIconSize),
                                         )
                                     }

@@ -40,6 +40,7 @@ fun FolderDetailScreen(
     onBack: () -> Unit,
     onPlayVideo: (VideoItem, List<VideoItem>) -> Unit,
     onVideoMoreClick: (VideoItem) -> Unit,
+    onToggleFavorite: (VideoItem) -> Unit = {},
     miniPlayerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -104,6 +105,7 @@ fun FolderDetailScreen(
                         onClick = { onPlayVideo(vid, folder.videos) },
                         onLongClick = { onVideoMoreClick(vid) },
                         onMoreClick = { onVideoMoreClick(vid) },
+                        onToggleFavorite = { onToggleFavorite(vid) },
                     )
                 }
             }

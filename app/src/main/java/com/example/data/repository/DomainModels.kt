@@ -63,6 +63,8 @@ data class VideoItem(
     val episodeNumber: Int?,
     val episodeTitle: String?,
     val hasManualOverride: Boolean,
+    val isFavorite: Boolean = false,
+    val favoritedAt: Long = 0L,
 ) {
     val progressFraction: Float
         get() = when {
@@ -98,17 +100,11 @@ data class SeriesItem(
     val lastPlayedAt: Long,
 ) {
     val primarySeasonLabel: String
-        get() = if (seasons.size == 1) {
-            "S${seasons.first().seasonNumber}"
-        } else {
-            "${seasons.size} seasons"
-        }
+        get() = if (totalEpisodes == 1) "1 video" else "$totalEpisodes videos"
 
     val metadataLine: String
         get() = buildString {
             append(primarySeasonLabel)
-            append(" • ")
-            append(if (totalEpisodes == 1) "1 episode" else "$totalEpisodes episodes")
             if (watchedEpisodes > 0) {
                 append(" • ")
                 append("$watchedEpisodes watched")
@@ -162,6 +158,8 @@ data class LibrarySnapshot(
     val series: List<SeriesItem> = emptyList(),
     val folders: List<FolderItem> = emptyList(),
     val continueWatching: List<VideoItem> = emptyList(),
+    val favorites: List<VideoItem> = emptyList(),
+    val favoriteUris: Set<String> = emptySet(),
     val rawTotalVideosCount: Int = 0,
 )
 

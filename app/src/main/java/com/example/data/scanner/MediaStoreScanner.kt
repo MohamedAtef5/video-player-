@@ -12,10 +12,9 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.data.local.VideoEntity
-import com.example.data.parser.EpisodeParser
+import com.example.data.repository.VideoAccessState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class ScanProgress(
     val isScanning: Boolean = false,
@@ -56,19 +55,19 @@ data class ScanDiagnostics(
     val runtimeMinSdk: Int = 0,
     val deviceApiLevel: Int = Build.VERSION.SDK_INT,
     val deviceRelease: String = Build.VERSION.RELEASE ?: "",
+    val accessState: VideoAccessState = VideoAccessState.DENIED,
     val declaredPermissions: List<String> = emptyList(),
     val readMediaVideoState: String = "UNKNOWN",
     val readExternalStorageState: String = "UNKNOWN",
     val readMediaVisualUserSelectedState: String = "UNKNOWN",
     val externalVolumeNames: List<String> = emptyList(),
+    val volumeCounts: Map<String, Int?> = emptyMap(),
     val queryResults: List<QueryDiagnosticResult> = emptyList(),
     val sampleRows: List<DiagnosticRowSample> = emptyList(),
     val uniqueVideosReturned: Int = 0,
     val rawVolumeExternalCount: Int? = null,
     val rawVideoExternalCount: Int? = null,
     val rawFilesExternalCount: Int? = null,
-    val folderVideosCount: Int = 0,
-    val linkedFoldersCount: Int = 0,
     val lastException: String? = null,
     val exceptions: List<String> = emptyList(),
     val lastScanTimestampMs: Long = 0L,
@@ -79,11 +78,19 @@ data class ScanOutcome(
     val diagnostics: ScanDiagnostics,
 )
 
+fun stripFileExtension(displayName: String): String {
+    val dotIndex = displayName.lastIndexOf('.')
+    return if (dotIndex > 0) {
+        displayName.substring(0, dotIndex).ifBlank { displayName }
+    } else {
+        displayName
+    }
+}
+
 class MediaStoreScanner(private val context: Context) {
 
     companion object {
         private const val TAG = "MediaStoreScanner"
-        const val SHORT_VIDEO_THRESHOLD_MS = 15_000L
         private const val MAX_SAMPLE_ROWS = 10
     }
 
@@ -115,6 +122,30 @@ class MediaStoreScanner(private val context: Context) {
             }
         } catch (e: Exception) {
             listOf("ERROR reading manifest permissions: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun pendingTrashedVideoSelection(): Pair<String?, Array<String>?> {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                "${MediaStore.Video.Media.IS_PENDING} = ? AND ${MediaStore.Video.Media.IS_TRASHED} = ?" to arrayOf("0", "0")
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                "${MediaStore.Video.Media.IS_PENDING} = ?" to arrayOf("0")
+            else -> null to null
+        }
+    }
+
+    private fun pendingTrashedFilesSelection(): Pair<String, Array<String>> {
+        val videoType = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ? AND ${MediaStore.Files.FileColumns.IS_PENDING} = ? AND ${MediaStore.Files.FileColumns.IS_TRASHED} = ?" to
+                    arrayOf(videoType, "0", "0")
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ? AND ${MediaStore.Files.FileColumns.IS_PENDING} = ?" to
+                    arrayOf(videoType, "0")
+            else ->
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?" to arrayOf(videoType)
         }
     }
 
@@ -182,17 +213,28 @@ class MediaStoreScanner(private val context: Context) {
         )
     }
 
+    private fun resolveVolumesToScan(exceptions: MutableList<String>? = null): List<String> {
+        val volumes = linkedSetOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                volumes.addAll(MediaStore.getExternalVolumeNames(context).sorted())
+            } catch (e: Exception) {
+                val msg = "getExternalVolumeNames failed: ${e.javaClass.simpleName}: ${e.message}"
+                Log.e(TAG, msg, e)
+                exceptions?.add(msg)
+            }
+            volumes.add(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            volumes.add(MediaStore.VOLUME_INTERNAL)
+        } else {
+            volumes.add("external")
+            volumes.add("internal")
+        }
+        return volumes.toList()
+    }
+
     fun buildDiagnosticsHeader(): ScanDiagnostics {
         val appInfo = context.applicationInfo
-        val volumes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                MediaStore.getExternalVolumeNames(context).toList().sorted()
-            } catch (e: Exception) {
-                listOf("ERROR: ${e.javaClass.simpleName}: ${e.message}")
-            }
-        } else {
-            listOf("external (API < 29)")
-        }
+        val volumes = resolveVolumesToScan()
         return ScanDiagnostics(
             compileSdk = BuildConfig.COMPILE_SDK,
             targetSdk = BuildConfig.TARGET_SDK,
@@ -201,6 +243,7 @@ class MediaStoreScanner(private val context: Context) {
             runtimeMinSdk = appInfo.minSdkVersion,
             deviceApiLevel = Build.VERSION.SDK_INT,
             deviceRelease = Build.VERSION.RELEASE ?: "",
+            accessState = MediaPermissionHelper.checkAccessState(context),
             declaredPermissions = readDeclaredPermissions(),
             readMediaVideoState = permissionLabel(Manifest.permission.READ_MEDIA_VIDEO),
             readExternalStorageState = permissionLabel(Manifest.permission.READ_EXTERNAL_STORAGE),
@@ -223,14 +266,15 @@ class MediaStoreScanner(private val context: Context) {
         var maxMod = 0L
         var maxAdded = 0L
 
-        val urisToCheck = mutableListOf(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        val urisToCheck = mutableListOf(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.INTERNAL_CONTENT_URI,
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                MediaStore.getExternalVolumeNames(context).forEach { vol ->
+            resolveVolumesToScan().forEach { vol ->
+                runCatching {
                     urisToCheck.add(MediaStore.Video.Media.getContentUri(vol))
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "getExternalVolumeNames failed in signature check: ${e.javaClass.simpleName}: ${e.message}", e)
             }
         }
 
@@ -267,63 +311,62 @@ class MediaStoreScanner(private val context: Context) {
         val exceptions = mutableListOf<String>()
         val sampleRows = mutableListOf<DiagnosticRowSample>()
         val uniqueByUri = linkedMapOf<String, VideoEntity>()
-        val uniqueById = mutableSetOf<Long>()
-        val nomediaCache = mutableMapOf<String, Boolean>()
+        val volumeCounts = linkedMapOf<String, Int?>()
 
-        val volumeNames = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                MediaStore.getExternalVolumeNames(context).toList().sorted()
-            } catch (e: Exception) {
-                val msg = "getExternalVolumeNames failed: ${e.javaClass.simpleName}: ${e.message}"
-                Log.e(TAG, msg, e)
-                exceptions.add(msg)
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
+        val volumesToScan = resolveVolumesToScan(exceptions)
+        val totalSteps = volumesToScan.size.coerceAtLeast(1)
 
-        val totalSteps = 2 + (volumeNames.size * 2)
         onProgress(
             ScanProgress(
                 isScanning = true,
                 scannedCount = 0,
                 totalCount = totalSteps,
                 lastRawRowCount = 0,
-                lastScanVolumeCount = volumeNames.size.coerceAtLeast(1),
+                lastScanVolumeCount = volumesToScan.size.coerceAtLeast(1),
                 hasCompletedInitialScan = false,
             )
         )
 
         fun executeQuery(
             label: String,
+            volumeName: String,
             uri: Uri,
             selection: String?,
             selectionArgs: Array<String>?,
+            fallbackSelection: String?,
+            fallbackSelectionArgs: Array<String>?,
             primaryProjection: Array<String>,
             fallbackProjection: Array<String>,
             isFilesQuery: Boolean,
         ): Int? {
             var usedMinimal = false
-            val selectionDesc = selection ?: "(none — null, null, null)"
+            var usedSelection = selection
+            var usedArgs = selectionArgs
+
+            fun tryQuery(proj: Array<String>, sel: String?, args: Array<String>?): Cursor? {
+                return context.contentResolver.query(uri, proj, sel, args, null)
+            }
+
             val cursor: Cursor? = try {
-                context.contentResolver.query(uri, primaryProjection, selection, selectionArgs, null)
+                tryQuery(primaryProjection, usedSelection, usedArgs)
             } catch (e: Exception) {
-                val firstErr = "$label [full projection] failed: ${e.javaClass.simpleName}: ${e.message}"
-                Log.e(TAG, firstErr, e)
-                exceptions.add(firstErr)
-                usedMinimal = true
+                val firstErr = "$label [primary query] failed: ${e.javaClass.simpleName}: ${e.message}"
+                Log.w(TAG, firstErr, e)
+                // Retry without IS_PENDING/IS_TRASHED or with minimal projection if provider rejects columns
                 try {
-                    context.contentResolver.query(uri, fallbackProjection, selection, selectionArgs, null)
+                    usedSelection = fallbackSelection
+                    usedArgs = fallbackSelectionArgs
+                    usedMinimal = true
+                    tryQuery(fallbackProjection, usedSelection, usedArgs)
                 } catch (e2: Exception) {
-                    val secondErr = "$label [minimal projection] failed: ${e2.javaClass.simpleName}: ${e2.message}"
+                    val secondErr = "$label [fallback query] failed: ${e2.javaClass.simpleName}: ${e2.message}"
                     Log.e(TAG, secondErr, e2)
                     exceptions.add(secondErr)
                     queryResults.add(
                         QueryDiagnosticResult(
                             label = label,
                             uri = uri.toString(),
-                            selection = selectionDesc,
+                            selection = usedSelection ?: "(none)",
                             rowCount = null,
                             exceptionMessage = "${e.javaClass.simpleName}: ${e.message} | Retry: ${e2.javaClass.simpleName}: ${e2.message}",
                             usedMinimalProjection = true,
@@ -333,6 +376,7 @@ class MediaStoreScanner(private val context: Context) {
                 }
             }
 
+            val selectionDesc = usedSelection ?: "(none)"
             if (cursor == null) {
                 val err = "$label returned NULL cursor"
                 Log.w(TAG, err)
@@ -376,13 +420,14 @@ class MediaStoreScanner(private val context: Context) {
                         -1
                     }
 
-                    var rowsRead = 0
                     while (c.moveToNext()) {
-                        rowsRead++
                         val id = c.getSafeLongOrNull(idIdx) ?: continue
-                        // Build playable Video content URI even when discovered via MediaStore.Files
                         val videoUriBase = if (isFilesQuery) {
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            when {
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> MediaStore.Video.Media.getContentUri(volumeName)
+                                volumeName == "internal" -> MediaStore.Video.Media.INTERNAL_CONTENT_URI
+                                else -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            }
                         } else {
                             uri
                         }
@@ -401,14 +446,14 @@ class MediaStoreScanner(private val context: Context) {
                                 if (filePath.contains('/')) {
                                     filePath.substringBeforeLast('/') + "/"
                                 } else {
-                                    "Videos/"
+                                    ""
                                 }
                             }
                         val bucket = c.getSafeString(bucketIdx)
-                            .ifBlank { relPath.trimEnd('/').substringAfterLast('/', "Videos") }
-                            .ifBlank { "Videos" }
+                            .ifBlank { relPath.trimEnd('/').substringAfterLast('/', "") }
+                            .ifBlank { "Root" }
 
-                        if (sampleRows.size < MAX_SAMPLE_ROWS && sampleRows.none { it.id == id }) {
+                        if (sampleRows.size < MAX_SAMPLE_ROWS && sampleRows.none { it.contentUri == contentUri }) {
                             sampleRows.add(
                                 DiagnosticRowSample(
                                     source = label,
@@ -422,19 +467,13 @@ class MediaStoreScanner(private val context: Context) {
                             )
                         }
 
-                        if (!uniqueById.contains(id) && !uniqueByUri.containsKey(contentUri)) {
-                            val isHidden = isPathHidden(relPath, filePath, nomediaCache)
-                            val parsed = EpisodeParser.parse(displayName)
-                            uniqueById.add(id)
+                        if (!uniqueByUri.containsKey(contentUri)) {
+                            val title = stripFileExtension(displayName)
                             uniqueByUri[contentUri] = VideoEntity(
                                 id = id,
                                 contentUri = contentUri,
                                 displayName = displayName,
-                                cleanTitle = if (parsed.isEpisode) {
-                                    parsed.seriesName ?: parsed.displayTitle
-                                } else {
-                                    parsed.displayTitle
-                                },
+                                cleanTitle = title,
                                 relativePath = relPath,
                                 folderName = bucket,
                                 durationMs = durationMs,
@@ -443,14 +482,14 @@ class MediaStoreScanner(private val context: Context) {
                                 width = width,
                                 height = height,
                                 filePath = filePath,
-                                isHiddenFolder = isHidden,
+                                isHiddenFolder = false,
                                 isPending = isPending,
-                                parsedIsEpisode = parsed.isEpisode,
-                                parsedSeriesName = parsed.seriesName,
-                                parsedSeriesKey = parsed.seriesNormalizedKey,
-                                parsedSeasonNumber = parsed.seasonNumber,
-                                parsedEpisodeNumber = parsed.episodeNumber,
-                                parsedEpisodeTitle = parsed.episodeTitle,
+                                parsedIsEpisode = false,
+                                parsedSeriesName = null,
+                                parsedSeriesKey = null,
+                                parsedSeasonNumber = null,
+                                parsedEpisodeNumber = null,
+                                parsedEpisodeTitle = null,
                                 lastScannedAt = now,
                             )
                         }
@@ -462,7 +501,7 @@ class MediaStoreScanner(private val context: Context) {
                             uri = uri.toString(),
                             selection = selectionDesc,
                             rowCount = count,
-                            exceptionMessage = if (usedMinimal) "Used minimal projection fallback" else null,
+                            exceptionMessage = if (usedMinimal) "Used fallback projection/selection" else null,
                             usedMinimalProjection = usedMinimal,
                         )
                     )
@@ -486,129 +525,90 @@ class MediaStoreScanner(private val context: Context) {
             }
         }
 
-        // 0. Android 10+ primary query requested for Android 17: VOLUME_EXTERNAL with null, null, null
-        val rawVolumeExternalCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                executeQuery(
-                    label = "Video.Media[VOLUME_EXTERNAL]",
-                    uri = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
-                    selection = null,
-                    selectionArgs = null,
-                    primaryProjection = fullVideoProjection(),
-                    fallbackProjection = minimalVideoProjection(),
-                    isFilesQuery = false,
-                )
+        val (videoSel, videoArgs) = pendingTrashedVideoSelection()
+        val (filesSel, filesArgs) = pendingTrashedFilesSelection()
+        val filesFallbackSel = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?"
+        val filesFallbackArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+
+        var rawVideoExternalCount: Int? = null
+        var rawFilesExternalCount: Int? = null
+        var rawVolumeExternalCount: Int? = null
+
+        for ((index, volumeName) in volumesToScan.withIndex()) {
+            val videoUri = try {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> MediaStore.Video.Media.getContentUri(volumeName)
+                    volumeName == "internal" -> MediaStore.Video.Media.INTERNAL_CONTENT_URI
+                    else -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
             } catch (e: Exception) {
-                val msg = "getContentUri(VOLUME_EXTERNAL) failed: ${e.javaClass.simpleName}: ${e.message}"
+                val msg = "Video.Media.getContentUri($volumeName) failed: ${e.javaClass.simpleName}: ${e.message}"
                 Log.e(TAG, msg, e)
                 exceptions.add(msg)
-                queryResults.add(
-                    QueryDiagnosticResult(
-                        label = "Video.Media[VOLUME_EXTERNAL]",
-                        uri = "volume:external",
-                        selection = "(none — null, null, null)",
-                        rowCount = null,
-                        exceptionMessage = msg,
-                    )
-                )
-                null
+                volumeCounts[volumeName] = null
+                continue
             }
-        } else {
-            null
-        }
 
-        // 1. Primary raw query: MediaStore.Video.Media.EXTERNAL_CONTENT_URI with null, null, null
-        val rawVideoExternalCount = executeQuery(
-            label = "Video.Media.EXTERNAL_CONTENT_URI",
-            uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            selection = null,
-            selectionArgs = null,
-            primaryProjection = fullVideoProjection(),
-            fallbackProjection = minimalVideoProjection(),
-            isFilesQuery = false,
-        )
-
-        var step = 1
-        onProgress(
-            ScanProgress(
-                isScanning = true,
-                scannedCount = uniqueByUri.size,
-                totalCount = maxOf(totalSteps, uniqueByUri.size),
-                lastRawRowCount = rawVideoExternalCount ?: 0,
-                lastScanVolumeCount = volumeNames.size.coerceAtLeast(1),
-                hasCompletedInitialScan = false,
+            val videoCount = executeQuery(
+                label = "Video.Media[$volumeName]",
+                volumeName = volumeName,
+                uri = videoUri,
+                selection = videoSel,
+                selectionArgs = videoArgs,
+                fallbackSelection = null,
+                fallbackSelectionArgs = null,
+                primaryProjection = fullVideoProjection(),
+                fallbackProjection = minimalVideoProjection(),
+                isFilesQuery = false,
             )
-        )
 
-        // 2. MediaStore.Files.getContentUri("external") with MEDIA_TYPE = MEDIA_TYPE_VIDEO
-        val rawFilesExternalCount = executeQuery(
-            label = "Files(external) MEDIA_TYPE=VIDEO",
-            uri = MediaStore.Files.getContentUri("external"),
-            selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?",
-            selectionArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),
-            primaryProjection = fullFilesProjection(),
-            fallbackProjection = minimalFilesProjection(),
-            isFilesQuery = true,
-        )
-        step++
-
-        // 3. Every volume returned by MediaStore.getExternalVolumeNames(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            for (vol in volumeNames) {
-                try {
-                    val volVideoUri = MediaStore.Video.Media.getContentUri(vol)
-                    executeQuery(
-                        label = "Video.Media[$vol]",
-                        uri = volVideoUri,
-                        selection = null,
-                        selectionArgs = null,
-                        primaryProjection = fullVideoProjection(),
-                        fallbackProjection = minimalVideoProjection(),
-                        isFilesQuery = false,
-                    )
-                } catch (e: Exception) {
-                    val msg = "Video.Media.getContentUri($vol) failed: ${e.javaClass.simpleName}: ${e.message}"
+            var finalVolCount = videoCount
+            // If a volume's video table is empty (or failed), fall back to MediaStore.Files filtered to MEDIA_TYPE = video
+            if (videoCount == null || videoCount == 0) {
+                val filesUri = runCatching {
+                    MediaStore.Files.getContentUri(volumeName)
+                }.onFailure { e ->
+                    val msg = "Files.getContentUri($volumeName) failed: ${e.javaClass.simpleName}: ${e.message}"
                     Log.e(TAG, msg, e)
                     exceptions.add(msg)
-                    queryResults.add(
-                        QueryDiagnosticResult(
-                            label = "Video.Media[$vol]",
-                            uri = "volume:$vol",
-                            selection = "(none — null, null, null)",
-                            rowCount = null,
-                            exceptionMessage = msg,
-                        )
-                    )
-                }
-                step++
+                }.getOrNull()
 
-                try {
-                    val volFilesUri = MediaStore.Files.getContentUri(vol)
-                    executeQuery(
-                        label = "Files[$vol] MEDIA_TYPE=VIDEO",
-                        uri = volFilesUri,
-                        selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?",
-                        selectionArgs = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()),
+                if (filesUri != null) {
+                    val filesCount = executeQuery(
+                        label = "Files[$volumeName] MEDIA_TYPE=VIDEO",
+                        volumeName = volumeName,
+                        uri = filesUri,
+                        selection = filesSel,
+                        selectionArgs = filesArgs,
+                        fallbackSelection = filesFallbackSel,
+                        fallbackSelectionArgs = filesFallbackArgs,
                         primaryProjection = fullFilesProjection(),
                         fallbackProjection = minimalFilesProjection(),
                         isFilesQuery = true,
                     )
-                } catch (e: Exception) {
-                    val msg = "Files.getContentUri($vol) failed: ${e.javaClass.simpleName}: ${e.message}"
-                    Log.e(TAG, msg, e)
-                    exceptions.add(msg)
-                    queryResults.add(
-                        QueryDiagnosticResult(
-                            label = "Files[$vol] MEDIA_TYPE=VIDEO",
-                            uri = "volume:$vol",
-                            selection = "media_type = VIDEO",
-                            rowCount = null,
-                            exceptionMessage = msg,
-                        )
-                    )
+                    if (volumeName == "external" || volumeName == "external_primary") {
+                        rawFilesExternalCount = filesCount
+                    }
+                    finalVolCount = if (filesCount != null) maxOf(videoCount ?: 0, filesCount) else videoCount
                 }
-                step++
             }
+
+            volumeCounts[volumeName] = finalVolCount
+            if (volumeName == "external_primary" || volumeName == "external") {
+                rawVideoExternalCount = videoCount
+                rawVolumeExternalCount = finalVolCount
+            }
+
+            onProgress(
+                ScanProgress(
+                    isScanning = true,
+                    scannedCount = index + 1,
+                    totalCount = totalSteps,
+                    lastRawRowCount = uniqueByUri.size,
+                    lastScanVolumeCount = volumesToScan.size,
+                    hasCompletedInitialScan = false,
+                )
+            )
         }
 
         val finalVideos = uniqueByUri.values.sortedByDescending { it.dateAddedSec }
@@ -622,17 +622,17 @@ class MediaStoreScanner(private val context: Context) {
         Log.i(
             TAG,
             "FINAL SCAN RESULT: uniqueVideos=${finalVideos.size}, maxRaw=$maxRaw, " +
-                "videoExternal=$rawVideoExternalCount, filesExternal=$rawFilesExternalCount, " +
-                "exceptions=${exceptions.size}"
+                "volumes=$volumeCounts, exceptions=${exceptions.size}"
         )
 
         val diagnostics = header.copy(
-            externalVolumeNames = volumeNames.ifEmpty { header.externalVolumeNames },
+            externalVolumeNames = volumesToScan,
+            volumeCounts = volumeCounts,
             queryResults = queryResults,
             sampleRows = sampleRows,
             uniqueVideosReturned = finalVideos.size,
-            rawVolumeExternalCount = rawVolumeExternalCount,
-            rawVideoExternalCount = rawVideoExternalCount,
+            rawVolumeExternalCount = rawVolumeExternalCount ?: maxRaw,
+            rawVideoExternalCount = rawVideoExternalCount ?: finalVideos.size,
             rawFilesExternalCount = rawFilesExternalCount,
             lastException = exceptions.lastOrNull(),
             exceptions = exceptions,
@@ -645,48 +645,12 @@ class MediaStoreScanner(private val context: Context) {
                 scannedCount = finalVideos.size,
                 totalCount = finalVideos.size,
                 lastRawRowCount = maxRaw,
-                lastScanVolumeCount = volumeNames.size.coerceAtLeast(1),
+                lastScanVolumeCount = volumesToScan.size,
                 hasCompletedInitialScan = true,
             )
         )
 
         ScanOutcome(videos = finalVideos, diagnostics = diagnostics)
-    }
-
-    suspend fun scanVideos(onProgress: (ScanProgress) -> Unit): List<VideoEntity> {
-        return scanVideosWithDiagnostics(onProgress).videos
-    }
-
-    private fun isPathHidden(
-        relativePath: String,
-        filePath: String,
-        nomediaCache: MutableMap<String, Boolean>,
-    ): Boolean {
-        val checkSegments = "$relativePath/$filePath".split('/')
-        if (checkSegments.any { it.startsWith('.') && it.length > 1 }) {
-            return true
-        }
-        if (filePath.isNotBlank()) {
-            val parent = runCatching { File(filePath).parentFile }.getOrNull()
-            var dir = parent
-            var depth = 0
-            while (dir != null && depth < 4) {
-                val path = dir.absolutePath
-                val cached = nomediaCache[path]
-                if (cached != null) {
-                    if (cached) return true
-                } else {
-                    val hasNomedia = runCatching {
-                        File(dir, ".nomedia").exists()
-                    }.getOrDefault(false)
-                    nomediaCache[path] = hasNomedia
-                    if (hasNomedia) return true
-                }
-                dir = dir.parentFile
-                depth++
-            }
-        }
-        return false
     }
 
     private fun Cursor.getSafeLongOrNull(index: Int): Long? {

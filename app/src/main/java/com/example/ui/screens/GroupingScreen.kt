@@ -14,73 +14,47 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.parser.EpisodeParser
+import com.example.data.repository.SeriesItem
 import com.example.data.repository.VideoItem
-import com.example.ui.theme.CineWatchedGreen
-
-private enum class GroupingFilter(val label: String) {
-    ALL("All"),
-    MATCHED("Matched series"),
-    UNMATCHED("Unmatched (movies)"),
-}
+import com.example.data.scanner.stripFileExtension
 
 @Composable
 fun GroupingScreen(
-    allVideos: List<VideoItem>,
-    seriesCount: Int,
+    seriesList: List<SeriesItem>,
+    movies: List<VideoItem>,
     bottomContentPadding: PaddingValues,
     onBack: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
+    onSeriesClick: (SeriesItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
-    var activeFilter by remember { mutableStateOf(GroupingFilter.ALL) }
 
-    val parsedEntries = remember(allVideos) {
-        allVideos
-            .map { video -> video to EpisodeParser.parse(video.displayName) }
-            .sortedBy { it.first.displayName.lowercase() }
-    }
-    val matchedCount = remember(parsedEntries) { parsedEntries.count { it.first.isEpisode } }
-    val unmatchedCount = parsedEntries.size - matchedCount
-
-    val filteredEntries = remember(parsedEntries, activeFilter) {
-        when (activeFilter) {
-            GroupingFilter.ALL -> parsedEntries
-            GroupingFilter.MATCHED -> parsedEntries.filter { it.first.isEpisode }
-            GroupingFilter.UNMATCHED -> parsedEntries.filterNot { it.first.isEpisode }
-        }
-    }
+    val totalVideos = seriesList.sumOf { it.totalEpisodes } + movies.size
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -122,40 +96,23 @@ fun GroupingScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                SummaryStat("Files", "${parsedEntries.size}", MaterialTheme.colorScheme.onSurface)
-                SummaryStat("Matched", "$matchedCount", CineWatchedGreen)
-                SummaryStat("Series", "$seriesCount", MaterialTheme.colorScheme.primary)
-                SummaryStat("Movies", "$unmatchedCount", MaterialTheme.colorScheme.onSurfaceVariant)
+                SummaryStat("Videos", "$totalVideos", MaterialTheme.colorScheme.onSurface)
+                SummaryStat("Series", "${seriesList.size}", MaterialTheme.colorScheme.primary)
+                SummaryStat("Movies", "${movies.size}", MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(GroupingFilter.entries, key = { it.name }) { filter ->
-                val selected = activeFilter == filter
-                FilterChip(
-                    selected = selected,
-                    onClick = { activeFilter = filter },
-                    label = { Text(filter.label) },
-                    shape = RoundedCornerShape(8.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        labelColor = MaterialTheme.colorScheme.onBackground,
-                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                        selectedLabelColor = MaterialTheme.colorScheme.background,
-                    ),
-                    border = null,
-                    modifier = Modifier.testTag("grouping_filter_${filter.name.lowercase()}"),
-                )
-            }
-        }
+        Text(
+            text = "Each folder with 2+ videos becomes a series card. Single videos stay movies. Tap any video or series to adjust manually — changes survive rescans.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
 
-        if (filteredEntries.isEmpty()) {
+        if (seriesList.isEmpty() && movies.isEmpty()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -165,7 +122,7 @@ fun GroupingScreen(
                     .padding(32.dp),
             ) {
                 Text(
-                    text = "No files in this view",
+                    text = "No videos indexed yet",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -178,72 +135,155 @@ fun GroupingScreen(
                     top = 4.dp,
                     bottom = bottomContentPadding.calculateBottomPadding() + 28.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .testTag("grouping_list"),
             ) {
-                items(filteredEntries, key = { "grp_${it.first.id}" }) { (video, parsed) ->
-                    val isMatched = video.isEpisode
+                items(seriesList, key = { "grp_series_${it.seriesKey}" }) { series ->
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onVideoClick(video) }
-                            .testTag("grouping_row_${video.id}"),
+                            .testTag("grouping_series_${series.seriesKey}"),
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSeriesClick(series) }
+                                    .padding(vertical = 4.dp),
+                            ) {
                                 Icon(
-                                    imageVector = if (isMatched) Icons.Filled.CheckCircle else Icons.Filled.Movie,
+                                    imageVector = Icons.Filled.Folder,
                                     contentDescription = null,
-                                    tint = if (isMatched) CineWatchedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = video.displayName,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = series.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = series.metadataLine,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = stringResource(R.string.series_rename),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            if (isMatched) {
-                                val epNum = video.episodeNumber ?: parsed.episodeNumber ?: 0
-                                val seasonNum = video.seasonNumber ?: parsed.seasonNumber ?: 1
-                                val seriesTitle = video.seriesName ?: parsed.seriesName ?: "—"
-                                Text(
-                                    text = "Series: $seriesTitle  •  S${seasonNum}E${"%02d".format(epNum)}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = CineWatchedGreen,
-                                )
-                                val patternInfo = when {
-                                    video.hasManualOverride -> "Manual override"
-                                    parsed.matchedPattern != null -> "Pattern: ${parsed.matchedPattern} (${parsed.matchedToken.orEmpty()})"
-                                    else -> "Matched"
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+
+                            series.allEpisodes.forEachIndexed { idx, video ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                 }
-                                Text(
-                                    text = patternInfo,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                Text(
-                                    text = "No episode pattern matched (treated as movie)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "Derived title: ${video.title} • Tap to assign to a series",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onVideoClick(video) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("grouping_row_${video.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Movie,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stripFileExtension(video.displayName),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (video.hasManualOverride) {
+                                        Text(
+                                            text = "Edited",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (movies.isNotEmpty()) {
+                    item(key = "grp_movies_header") {
+                        Text(
+                            text = "MOVIES (${movies.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        )
+                    }
+                    item(key = "grp_movies_card") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                movies.forEachIndexed { idx, video ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onVideoClick(video) }
+                                            .padding(vertical = 10.dp, horizontal = 4.dp)
+                                            .testTag("grouping_row_${video.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Movie,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stripFileExtension(video.displayName),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${video.folderName} • Tap to move to a series",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

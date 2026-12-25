@@ -32,16 +32,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.repository.VideoAccessState
 import com.example.data.scanner.MediaPermissionHelper
 
 @Composable
 fun PermissionScreen(
+    accessState: VideoAccessState = VideoAccessState.DENIED,
     wasDeniedBefore: Boolean,
     onGrantAccess: () -> Unit,
     onNotNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val isPartial = accessState == VideoAccessState.PARTIAL
+
+    val titleRes = when {
+        isPartial -> R.string.permission_partial_title
+        wasDeniedBefore -> R.string.permission_denied_title
+        else -> R.string.permission_title
+    }
+    val bodyRes = when {
+        isPartial -> R.string.permission_partial_hint
+        wasDeniedBefore -> R.string.permission_denied_hint
+        else -> R.string.permission_description
+    }
+    val primaryLabelRes = if (isPartial) R.string.permission_allow_all else R.string.permission_grant
 
     Box(
         contentAlignment = Alignment.Center,
@@ -66,7 +81,7 @@ fun PermissionScreen(
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = stringResource(R.string.app_name),
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(40.dp),
                 )
             }
@@ -74,9 +89,7 @@ fun PermissionScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = stringResource(
-                    if (wasDeniedBefore) R.string.permission_denied_title else R.string.permission_title
-                ),
+                text = stringResource(titleRes),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -86,9 +99,7 @@ fun PermissionScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = stringResource(
-                    if (wasDeniedBefore) R.string.permission_denied_hint else R.string.permission_description
-                ),
+                text = stringResource(bodyRes),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -96,47 +107,42 @@ fun PermissionScreen(
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            if (wasDeniedBefore) {
-                Button(
+            Button(
+                onClick = onGrantAccess,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("grant_access_button"),
+            ) {
+                Text(
+                    text = stringResource(primaryLabelRes),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (wasDeniedBefore && !isPartial) {
+                TextButton(
                     onClick = { MediaPermissionHelper.openAppPermissionSettings(context) },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White,
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("open_app_settings_button"),
                 ) {
                     Text(
                         text = stringResource(R.string.permission_open_settings),
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            } else {
-                Button(
-                    onClick = onGrantAccess,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("grant_access_button"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.permission_grant),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
 
             TextButton(
                 onClick = onNotNow,

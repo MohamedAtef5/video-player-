@@ -61,3 +61,10 @@ data class WatchProgressEntity(
     val hideFromContinueWatching: Boolean = false,
     val lastPlayedAt: Long = 0L,
 )
+
+@Entity(tableName = "favorites")
+data class FavoriteEntity(
+    @PrimaryKey val contentUri: String,
+    val favoritedAt: Long = System.currentTimeMillis(),
+)
+

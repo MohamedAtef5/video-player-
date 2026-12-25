@@ -70,12 +70,7 @@ fun SettingsScreen(
     onDefaultSpeedChange: (Float) -> Unit,
     onAutoPlayNextChange: (Boolean) -> Unit,
     onResumeEnabledChange: (Boolean) -> Unit,
-    onHideHiddenChange: (Boolean) -> Unit,
-    onSkipShortChange: (Boolean) -> Unit,
-    onSkipPendingChange: (Boolean) -> Unit,
     onRescanClick: () -> Unit,
-    onAddFolder: () -> Unit,
-    onRemoveFolder: (String) -> Unit,
     onOpenGrouping: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onClearHistory: () -> Unit,
@@ -143,10 +138,10 @@ fun SettingsScreen(
                                 label = { Text(FormatUtils.formatSpeed(speed)) },
                                 shape = RoundedCornerShape(8.dp),
                                 colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    labelColor = MaterialTheme.colorScheme.onBackground,
-                                    selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                                    selectedLabelColor = MaterialTheme.colorScheme.background,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                 ),
                                 border = null,
                             )
@@ -177,92 +172,6 @@ fun SettingsScreen(
         item { SettingsSectionLabel(stringResource(R.string.settings_library)) }
         item {
             SettingsCard {
-                SettingsActionRow(
-                    icon = Icons.Filled.CreateNewFolder,
-                    title = "Add folder",
-                    subtitle = "Pick a folder to scan recursively (no media permission required)",
-                    onClick = onAddFolder,
-                    tint = MaterialTheme.colorScheme.primary,
-                    testTag = "settings_add_folder_button",
-                )
-                if (settings.linkedFolderUris.isNotEmpty()) {
-                    settings.linkedFolderUris.forEach { uriStr ->
-                        val label = android.net.Uri.parse(uriStr).lastPathSegment
-                            ?.substringAfter(':', uriStr)
-                            ?: uriStr
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 14.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = uriStr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemoveFolder(uriStr) },
-                                modifier = Modifier.testTag("remove_folder_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DeleteOutline,
-                                    contentDescription = "Remove folder",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleRow(
-                    icon = Icons.Filled.FolderOff,
-                    title = stringResource(R.string.settings_hidden_folders),
-                    subtitle = stringResource(R.string.settings_hidden_folders_desc),
-                    checked = settings.hideHiddenFolders,
-                    onCheckedChange = onHideHiddenChange,
-                    testTag = "settings_hidden_toggle",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleRow(
-                    icon = Icons.Filled.History,
-                    title = stringResource(R.string.settings_skip_short),
-                    subtitle = stringResource(R.string.settings_skip_short_desc),
-                    checked = settings.skipShortVideos,
-                    onCheckedChange = onSkipShortChange,
-                    testTag = "settings_skip_short_toggle",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleRow(
-                    icon = Icons.Filled.FolderOff,
-                    title = stringResource(R.string.settings_skip_pending),
-                    subtitle = stringResource(R.string.settings_skip_pending_desc),
-                    checked = settings.skipPendingItems,
-                    onCheckedChange = onSkipPendingChange,
-                    testTag = "settings_skip_pending_toggle",
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsActionRow(
                     icon = Icons.Filled.Refresh,
                     title = if (isScanning) stringResource(R.string.action_scanning) else stringResource(R.string.settings_rescan),
@@ -417,7 +326,7 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
             ),
         )

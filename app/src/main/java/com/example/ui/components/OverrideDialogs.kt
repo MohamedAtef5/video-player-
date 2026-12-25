@@ -24,9 +24,11 @@ import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -65,8 +67,10 @@ import com.example.data.repository.VideoItem
 @Composable
 fun VideoActionsSheet(
     video: VideoItem,
+    isFavorite: Boolean = video.isFavorite,
     isContinueWatching: Boolean = false,
     onDismiss: () -> Unit,
+    onToggleFavorite: () -> Unit = {},
     onAddOrMoveToSeries: () -> Unit,
     onTreatAsMovie: () -> Unit,
     onToggleWatched: () -> Unit,
@@ -88,6 +92,17 @@ fun VideoActionsSheet(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            SheetActionItem(
+                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                label = stringResource(
+                    if (isFavorite) R.string.video_remove_favorite else R.string.video_add_favorite
+                ),
+                onClick = {
+                    onDismiss()
+                    onToggleFavorite()
+                },
+                testTag = "action_toggle_favorite",
+            )
             SheetActionItem(
                 icon = if (video.isEpisode) Icons.Filled.DriveFileMove else Icons.Filled.AddToQueue,
                 label = if (video.isEpisode) stringResource(R.string.video_move_to_series) else stringResource(R.string.video_add_to_series),

@@ -85,4 +85,28 @@ interface CineVaultDao {
 
     @Query("DELETE FROM watch_progress")
     suspend fun clearAllProgress()
+
+    @Query("SELECT * FROM favorites ORDER BY favoritedAt DESC")
+    fun observeFavorites(): Flow<List<FavoriteEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE contentUri = :contentUri)")
+    suspend fun isFavorite(contentUri: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavorite(favorite: FavoriteEntity)
+
+    @Query("DELETE FROM favorites WHERE contentUri = :contentUri")
+    suspend fun deleteFavorite(contentUri: String)
+
+    @Transaction
+    suspend fun toggleFavorite(contentUri: String, timestamp: Long = System.currentTimeMillis()): Boolean {
+        return if (isFavorite(contentUri)) {
+            deleteFavorite(contentUri)
+            false
+        } else {
+            upsertFavorite(FavoriteEntity(contentUri = contentUri, favoritedAt = timestamp))
+            true
+        }
+    }
 }
+

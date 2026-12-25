@@ -61,12 +61,7 @@ import com.example.data.repository.VideoItem
 import com.example.ui.theme.CineWatchedGreen
 
 internal fun formatQueueVideoLabel(video: VideoItem): String {
-    return when {
-        video.title.startsWith("Episode ", ignoreCase = true) -> video.title
-        video.isEpisode && video.seasonNumber != null && video.episodeNumber != null ->
-            "S${video.seasonNumber}E${"%02d".format(video.episodeNumber)} • ${video.title}"
-        else -> video.title
-    }
+    return com.example.data.scanner.stripFileExtension(video.displayName)
 }
 
 @Composable
@@ -217,7 +212,7 @@ private fun HorizontalQueueCard(
             .testTag("horizontal_queue_item_${video.id}"),
     ) {
         Surface(
-            color = Color(0xFF181818),
+            color = MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(12.dp),
             border = if (isCurrent) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
             modifier = Modifier
@@ -252,7 +247,7 @@ private fun HorizontalQueueCard(
                         ) {
                             Text(
                                 text = "PLAYING",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -542,7 +537,7 @@ internal fun QueueVideoRow(
                         ) {
                             Text(
                                 text = "PLAYING",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),

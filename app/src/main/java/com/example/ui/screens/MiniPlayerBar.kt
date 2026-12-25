@@ -62,7 +62,7 @@ fun MiniPlayerBar(
             .testTag("mini_player_bar"),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Thin red progress bar along the top edge
+            // Thin primary progress bar along the top edge
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -128,12 +128,10 @@ fun MiniPlayerBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle = if (video.isEpisode && video.seriesName != null) {
-                        "${video.seriesName} • S${video.seasonNumber ?: 1}E${video.episodeNumber ?: 1}"
-                    } else if (playerState.errorMessage != null) {
-                        "Playback error"
-                    } else {
-                        video.folderName
+                    val subtitle = when {
+                        playerState.errorMessage != null -> "Playback error"
+                        !video.seriesName.isNullOrBlank() -> video.seriesName
+                        else -> video.folderName
                     }
                     Text(
                         text = subtitle,

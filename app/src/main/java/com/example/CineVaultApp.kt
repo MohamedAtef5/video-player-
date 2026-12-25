@@ -10,7 +10,6 @@ import coil.memory.MemoryCache
 import com.example.data.local.CineVaultDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.repository.LibraryRepository
-import com.example.data.scanner.FolderTreeScanner
 import com.example.data.scanner.MediaStoreScanner
 import java.io.File
 import java.io.PrintWriter
@@ -20,11 +19,9 @@ class AppContainer(application: Application, previousCrashReport: String?) {
     val database: CineVaultDatabase = CineVaultDatabase.getInstance(application)
     val preferencesRepository: PreferencesRepository = PreferencesRepository(application)
     val scanner: MediaStoreScanner = MediaStoreScanner(application)
-    val folderTreeScanner: FolderTreeScanner = FolderTreeScanner(application)
     val libraryRepository: LibraryRepository = LibraryRepository(
         dao = database.dao(),
         scanner = scanner,
-        folderScanner = folderTreeScanner,
         preferences = preferencesRepository,
         previousCrashReport = previousCrashReport,
     )

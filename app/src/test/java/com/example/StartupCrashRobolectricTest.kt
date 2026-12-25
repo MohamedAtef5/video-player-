@@ -239,7 +239,7 @@ class StartupCrashRobolectricTest {
     }
 
     @Test
-    fun `libraryFlow groups every folder as a series card even without filename patterns`() = runBlocking {
+    fun `libraryFlow treats single-video folders as movies, multi-video folders as series, and preserves filenames without extension`() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<CineVaultApp>()
         val dao = app.container.database.dao()
         val rows = listOf(
@@ -247,7 +247,7 @@ class StartupCrashRobolectricTest {
                 id = 9001L,
                 contentUri = "content://media/external/video/media/9001",
                 displayName = "zeta_clip.mp4",
-                cleanTitle = "zeta clip",
+                cleanTitle = "zeta_clip",
                 relativePath = "Holiday/",
                 folderName = "Holiday",
                 durationMs = 60_000L,
@@ -265,13 +265,13 @@ class StartupCrashRobolectricTest {
                 parsedEpisodeNumber = null,
                 parsedEpisodeTitle = null,
                 lastScannedAt = 1_700_000_001L,
-                source = VideoEntity.SOURCE_FOLDER,
+                source = VideoEntity.SOURCE_MEDIASTORE,
             ),
             VideoEntity(
                 id = 9002L,
                 contentUri = "content://media/external/video/media/9002",
                 displayName = "alpha_clip.mp4",
-                cleanTitle = "alpha clip",
+                cleanTitle = "alpha_clip",
                 relativePath = "Holiday/",
                 folderName = "Holiday",
                 durationMs = 60_000L,
@@ -289,69 +289,21 @@ class StartupCrashRobolectricTest {
                 parsedEpisodeNumber = null,
                 parsedEpisodeTitle = null,
                 lastScannedAt = 1_700_000_005L,
-                source = VideoEntity.SOURCE_FOLDER,
+                source = VideoEntity.SOURCE_MEDIASTORE,
             ),
             VideoEntity(
                 id = 9003L,
                 contentUri = "content://media/external/video/media/9003",
-                displayName = "Dark.S01E02.1080p.WEB-DL.mkv",
-                cleanTitle = "Dark S01E02",
-                relativePath = "Dark/",
-                folderName = "Dark",
-                durationMs = 3_000_000L,
-                sizeBytes = 500_000_000L,
-                dateAddedSec = 1_700_000_001L,
-                width = 1920,
-                height = 1080,
-                filePath = "/storage/emulated/0/Dark/Dark.S01E02.1080p.WEB-DL.mkv",
-                isHiddenFolder = false,
-                isPending = false,
-                parsedIsEpisode = false, // Stale cache!
-                parsedSeriesKey = null,
-                parsedSeriesName = null,
-                parsedSeasonNumber = null,
-                parsedEpisodeNumber = null,
-                parsedEpisodeTitle = null,
-                lastScannedAt = 1_700_000_001L,
-                source = VideoEntity.SOURCE_FOLDER,
-            ),
-            VideoEntity(
-                id = 9004L,
-                contentUri = "content://media/external/video/media/9004",
-                displayName = "Dark.S01E01.1080p.WEB-DL.mkv",
-                cleanTitle = "Dark S01E01",
-                relativePath = "Dark/",
-                folderName = "Dark",
-                durationMs = 3_000_000L,
-                sizeBytes = 500_000_000L,
-                dateAddedSec = 1_700_000_002L,
-                width = 1920,
-                height = 1080,
-                filePath = "/storage/emulated/0/Dark/Dark.S01E01.1080p.WEB-DL.mkv",
-                isHiddenFolder = false,
-                isPending = false,
-                parsedIsEpisode = false, // Stale cache!
-                parsedSeriesKey = null,
-                parsedSeriesName = null,
-                parsedSeasonNumber = null,
-                parsedEpisodeNumber = null,
-                parsedEpisodeTitle = null,
-                lastScannedAt = 1_700_000_002L,
-                source = VideoEntity.SOURCE_FOLDER,
-            ),
-            VideoEntity(
-                id = 9005L,
-                contentUri = "content://media/external/video/media/9005",
-                displayName = "bonus_featurette.mp4",
-                cleanTitle = "bonus featurette",
-                relativePath = "Dark/",
-                folderName = "Dark",
-                durationMs = 300_000L,
-                sizeBytes = 50_000_000L,
+                displayName = "Solo.Movie.2024.mkv",
+                cleanTitle = "Solo.Movie.2024",
+                relativePath = "Movies/",
+                folderName = "Movies",
+                durationMs = 5_400_000L,
+                sizeBytes = 1_500_000_000L,
                 dateAddedSec = 1_700_000_010L,
                 width = 1920,
                 height = 1080,
-                filePath = "/storage/emulated/0/Dark/bonus_featurette.mp4",
+                filePath = "/storage/emulated/0/Movies/Solo.Movie.2024.mkv",
                 isHiddenFolder = false,
                 isPending = false,
                 parsedIsEpisode = false,
@@ -361,30 +313,99 @@ class StartupCrashRobolectricTest {
                 parsedEpisodeNumber = null,
                 parsedEpisodeTitle = null,
                 lastScannedAt = 1_700_000_010L,
+                source = VideoEntity.SOURCE_MEDIASTORE,
+            ),
+            VideoEntity(
+                id = 9004L,
+                contentUri = "content://media/external/video/media/9004",
+                displayName = "legacy_folder_video.mp4",
+                cleanTitle = "legacy_folder_video",
+                relativePath = "Old/",
+                folderName = "Old",
+                durationMs = 60_000L,
+                sizeBytes = 10_000_000L,
+                dateAddedSec = 1_700_000_002L,
+                width = 1920,
+                height = 1080,
+                filePath = "/storage/emulated/0/Old/legacy_folder_video.mp4",
+                isHiddenFolder = false,
+                isPending = false,
+                parsedIsEpisode = false,
+                parsedSeriesKey = null,
+                parsedSeriesName = null,
+                parsedSeasonNumber = null,
+                parsedEpisodeNumber = null,
+                parsedEpisodeTitle = null,
+                lastScannedAt = 1_700_000_002L,
                 source = VideoEntity.SOURCE_FOLDER,
             ),
         )
-        dao.replaceVideosForSource(VideoEntity.SOURCE_FOLDER, rows)
+        dao.replaceVideosForSource(VideoEntity.SOURCE_MEDIASTORE, rows.filter { it.source == VideoEntity.SOURCE_MEDIASTORE })
+        dao.replaceVideosForSource(VideoEntity.SOURCE_FOLDER, rows.filter { it.source == VideoEntity.SOURCE_FOLDER })
         val snapshot = app.container.libraryRepository.libraryFlow.first { snap ->
             snap.allVideos.any { it.id == 9001L }
         }
 
-        // Folder without any filename pattern becomes a Series card ordered by name, labeled Episode 1 / Episode 2
+        // Legacy SOURCE_FOLDER rows are ignored (MediaStore only)
+        assertFalse(snapshot.allVideos.any { it.id == 9004L })
+
+        // Folder with 2 videos -> Series card with exact filenames (no extension, no "Episode N")
         val holidaySeries = snapshot.series.firstOrNull { it.title == "Holiday" }
         assertTrue("Expected Holiday folder as a series card", holidaySeries != null)
         assertEquals(2, holidaySeries!!.totalEpisodes)
-        assertEquals(listOf("alpha_clip.mp4", "zeta_clip.mp4"), holidaySeries.allEpisodes.map { it.displayName })
-        assertEquals(listOf("Episode 1", "Episode 2"), holidaySeries.allEpisodes.map { it.title })
+        assertEquals(listOf("alpha_clip", "zeta_clip"), holidaySeries.allEpisodes.map { it.title })
+        assertEquals("2 videos", holidaySeries.metadataLine)
 
-        // Folder with mixed pattern + unparsed file puts parsed episodes in numeric order ahead of unparsed
-        val darkSeries = snapshot.series.firstOrNull { it.title == "Dark" }
-        assertTrue("Expected Dark folder as a series card", darkSeries != null)
-        assertEquals(3, darkSeries!!.totalEpisodes)
-        assertEquals(
-            listOf("Dark.S01E01.1080p.WEB-DL.mkv", "Dark.S01E02.1080p.WEB-DL.mkv", "bonus_featurette.mp4"),
-            darkSeries.allEpisodes.map { it.displayName },
+        // Folder with 1 video -> Movie card with exact filename (no extension)
+        val soloMovie = snapshot.movies.firstOrNull { it.id == 9003L }
+        assertTrue("Expected single-video folder to be a movie card", soloMovie != null)
+        assertEquals("Solo.Movie.2024", soloMovie!!.title)
+    }
+
+    @Test
+    fun `ACTION_SCREEN_OFF pauses playback and clears playWhenReady`() {
+        val activity = composeRule.activity
+        val viewModel = androidx.lifecycle.ViewModelProvider(activity)[com.example.ui.CineVaultViewModel::class.java]
+        val controller = viewModel.playbackController
+        val sampleVideo = com.example.data.repository.VideoItem(
+            id = 77L,
+            contentUri = "content://media/external/video/media/77",
+            displayName = "Clip.mp4",
+            title = "Clip",
+            relativePath = "Movies/",
+            folderName = "Movies",
+            durationMs = 60_000L,
+            sizeBytes = 1_000_000L,
+            dateAddedSec = 1_700_000_000L,
+            width = 1920,
+            height = 1080,
+            filePath = "",
+            isHiddenFolder = false,
+            isPending = false,
+            source = VideoEntity.SOURCE_MEDIASTORE,
+            positionMs = 0L,
+            isWatched = false,
+            hideFromContinueWatching = false,
+            lastPlayedAt = 0L,
+            seriesKey = null,
+            seriesName = null,
+            seasonNumber = null,
+            episodeNumber = null,
+            episodeTitle = null,
+            hasManualOverride = false,
         )
-        assertEquals(listOf(1, 2, 3), darkSeries.allEpisodes.map { it.episodeNumber })
+        activity.runOnUiThread {
+            controller.playVideo(sampleVideo, listOf(sampleVideo))
+            assertTrue(controller.exoPlayer.playWhenReady)
+
+            val field = MainActivity::class.java.getDeclaredField("screenOffReceiver")
+            field.isAccessible = true
+            val receiver = field.get(activity) as android.content.BroadcastReceiver
+            receiver.onReceive(activity, android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF))
+
+            assertFalse(controller.exoPlayer.playWhenReady)
+        }
+        composeRule.waitForIdle()
     }
 
     @Test

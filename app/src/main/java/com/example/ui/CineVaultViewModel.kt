@@ -1,8 +1,10 @@
 package com.example.ui
 
 import android.app.Application
-import android.content.Intent
-import android.net.Uri
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -27,6 +29,8 @@ import com.example.data.scanner.ScanDiagnostics
 import com.example.data.scanner.ScanProgress
 import com.example.player.PlaybackController
 import com.example.player.PlayerUiState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +42,7 @@ import kotlinx.coroutines.launch
 
 enum class AppTab {
     LIBRARY,
+    FAVORITES,
     SEARCH,
     SETTINGS,
 }
@@ -56,6 +61,7 @@ data class HomeUiState(
     val backStack: List<AppScreen> = listOf(AppScreen.Root),
     val activeFilter: LibraryFilter = LibraryFilter.ALL,
     val searchQuery: String = "",
+    val favoritesQuery: String = "",
     val scanProgress: ScanProgress = ScanProgress(),
     val isRefreshing: Boolean = false,
     val statusMessage: String? = null,
@@ -110,7 +116,8 @@ class CineVaultViewModel(
         val sort = userSettings.sortOption
         val rawItems: List<LibraryGridItem> = when (ui.activeFilter) {
             LibraryFilter.ALL -> {
-                snapshot.series.map { LibraryGridItem.SeriesCard(it) }
+                snapshot.series.map { LibraryGridItem.SeriesCard(it) } +
+                    snapshot.movies.map { LibraryGridItem.MovieCard(it) }
             }
             LibraryFilter.MOVIES -> snapshot.movies.map { LibraryGridItem.MovieCard(it) }
             LibraryFilter.SERIES -> snapshot.series.map { LibraryGridItem.SeriesCard(it) }
@@ -133,7 +140,16 @@ class CineVaultViewModel(
         initialValue = emptyList(),
     )
 
+    private var observerDebounceJob: Job? = null
+    private val mediaContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            super.onChange(selfChange)
+            scheduleObservedRescan()
+        }
+    }
+
     init {
+        registerMediaObserver()
         viewModelScope.launch {
             scanLibrary()
         }
@@ -142,6 +158,33 @@ class CineVaultViewModel(
                 if (snapshot.allVideos.isNotEmpty()) {
                     playbackController.restoreFromSavedStateIfNeeded(snapshot.allVideos)
                 }
+            }
+        }
+    }
+
+    private fun registerMediaObserver() {
+        val resolver = getApplication<Application>().contentResolver
+        runCatching {
+            resolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                mediaContentObserver,
+            )
+            resolver.registerContentObserver(
+                MediaStore.Video.Media.INTERNAL_CONTENT_URI,
+                true,
+                mediaContentObserver,
+            )
+        }
+    }
+
+    private fun scheduleObservedRescan() {
+        if (_uiState.value.accessState == VideoAccessState.DENIED) return
+        observerDebounceJob?.cancel()
+        observerDebounceJob = viewModelScope.launch {
+            delay(800L)
+            if (!_uiState.value.scanProgress.isScanning) {
+                scanLibrary()
             }
         }
     }
@@ -214,58 +257,6 @@ class CineVaultViewModel(
         }
     }
 
-    fun addLinkedFolder(treeUri: Uri) {
-        val app = getApplication<Application>()
-        runCatching {
-            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            app.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
-        }.onFailure { e ->
-            showMessage("Could not persist folder permission: ${e.message}")
-        }
-        viewModelScope.launch {
-            runCatching {
-                preferences.addLinkedFolder(treeUri.toString())
-                _uiState.update {
-                    it.copy(
-                        scanProgress = it.scanProgress.copy(isScanning = true),
-                        statusMessage = "Scanning selected folder…",
-                    )
-                }
-                repository.rescanFoldersOnly { progress ->
-                    _uiState.update { it.copy(scanProgress = progress) }
-                }
-                val count = diagnostics.value.folderVideosCount
-                showMessage(if (count == 1) "Folder added • 1 video found" else "Folder added • $count videos found")
-            }.onFailure { e ->
-                showMessage("Folder scan failed: ${e.javaClass.simpleName}: ${e.message}")
-            }
-            _uiState.update {
-                it.copy(scanProgress = it.scanProgress.copy(isScanning = false, hasCompletedInitialScan = true))
-            }
-        }
-    }
-
-    fun removeLinkedFolder(uriString: String) {
-        val app = getApplication<Application>()
-        runCatching {
-            val uri = Uri.parse(uriString)
-            app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        viewModelScope.launch {
-            runCatching {
-                preferences.removeLinkedFolder(uriString)
-                repository.rescanFoldersOnly { progress ->
-                    _uiState.update { it.copy(scanProgress = progress) }
-                }
-                showMessage("Folder removed")
-            }.onFailure { e ->
-                showMessage("Failed to remove folder: ${e.javaClass.simpleName}: ${e.message}")
-            }
-            _uiState.update {
-                it.copy(scanProgress = it.scanProgress.copy(isScanning = false))
-            }
-        }
-    }
 
     fun selectTab(tab: AppTab) {
         _uiState.update {
@@ -326,6 +317,10 @@ class CineVaultViewModel(
 
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun updateFavoritesQuery(query: String) {
+        _uiState.update { it.copy(favoritesQuery = query) }
     }
 
     fun commitSearch(query: String) {
@@ -394,6 +389,20 @@ class CineVaultViewModel(
         }
     }
 
+    fun toggleFavorite(video: VideoItem) {
+        viewModelScope.launch {
+            val added = repository.toggleFavorite(video.contentUri)
+            showMessage(if (added) "Added to favorites" else "Removed from favorites")
+        }
+    }
+
+    fun removeFavorite(video: VideoItem) {
+        viewModelScope.launch {
+            repository.removeFavorite(video.contentUri)
+            showMessage("Removed from favorites")
+        }
+    }
+
     fun assignVideoToSeries(video: VideoItem, seriesName: String, season: Int, episode: Int) {
         viewModelScope.launch {
             repository.assignVideoToSeries(video.id, seriesName, season, episode)
@@ -449,6 +458,10 @@ class CineVaultViewModel(
     }
 
     override fun onCleared() {
+        observerDebounceJob?.cancel()
+        runCatching {
+            getApplication<Application>().contentResolver.unregisterContentObserver(mediaContentObserver)
+        }
         super.onCleared()
         playbackController.release()
     }
